@@ -787,3 +787,9 @@ Checkpoint 05/10/2026, Asia/Saigon. Đọc cùng WORKSPACE.md và AGENTS.md khi 
 - Hi-Lo có nhắc sau 30 giây, tự chốt sau thêm 10 giây khi người chơi chưa rút. Bản tự chốt trả lại cả tiền cược và phần thưởng đang có. Nguồn nhạc ngoài YouTube giữ link SoundCloud/Bandcamp/Twitch và nhãn nguồn rõ hơn.
 - Đã chạy thử `yt-dlp` bundled với `scsearch3:son tung mtp`, SoundCloud trả kết quả thật. Lệnh prefix có gợi ý `sc:` để tìm thẳng nguồn này.
 - Kiểm tra local: `npm test` 778 đạt, 1 bỏ qua do Windows không tạo symlink, 0 lỗi; `npm run check` 150 file đạt; `git diff --check` đạt. `npm audit` hiện còn 7 cảnh báo dependency có sẵn, chưa chạy `npm audit fix` vì có thay đổi breaking.
+
+## Push code / chờ restart VibeHost — 23/12/2026
+
+- Đã push mã tính năng pet, cảnh báo, kênh quản trị, trả lời bot, nhiệm vụ hằng ngày và timeout Hilo lên `main` tại commit `2eee840`; GitHub Actions run `51332324866` đã `success`.
+- VibeHost Mimi Music `9d9f7a18` đang trả `/health/live` `ok=true`, `/health/ready` `ok=true`, `discord=true`, nhưng vẫn chạy commit cũ `d42d7b9`.
+- Đã đăng nhập panel sau xác minh Discord. Nút restart/force stop hiện báo `Không điều khiển được nguồn lúc này`; chưa coi đây là deploy thành công và không để bot offline bằng cách tắt thủ công.
