@@ -238,9 +238,10 @@ function isMinigameBanned(userId) {
     const data = economyData[userId];
     if (data && data.minigameBan && data.minigameBan.banned) {
         if (data.minigameBan.expiresAt && Date.now() > data.minigameBan.expiresAt) {
+            const banGuildId = data.minigameBan.guildId || null;
             delete data.minigameBan;
             saveEconomy();
-            sendMinigameBanNotice(userId, false, '', client.user, 'Hệ thống Mimi').catch(() => null);
+            sendMinigameBanNotice(userId, false, '', client.user, 'Hệ thống Mimi', null, null, banGuildId).catch(() => null);
             return null;
         }
         return data.minigameBan;
@@ -262,15 +263,17 @@ function formatBanMessage(banInfo) {
     return msg;
 }
 
-async function sendMinigameBanNotice(targetId, isBan, reason, authorUser, guildName, expiresAt = null, banCount = null) {
+async function sendMinigameBanNotice(targetId, isBan, reason, authorUser, guildName, expiresAt = null, banCount = null, guildId = null) {
     try {
         const userObj = await client.users.fetch(targetId).catch(() => null);
-        if (!userObj) return;
+        const targetGuild = guildId
+            ? client.guilds.cache.get(guildId)
+            : [...client.guilds.cache.values()].find(guild => guild.name === guildName);
 
         let desc = '';
         if (isBan) {
             const countStr = banCount ? `\n🔢 **Lần vi phạm trong tháng:** Lần **${banCount}/10**` : '';
-            desc = `Chào **${userObj.username}**, \n\nTài khoản của bạn đã bị **khóa quyền tham gia** các hoạt động kinh tế, minigame và giải trí trên hệ thống **MIMI BOT**.\n\n` +
+            desc = `Chào **${userObj?.username || targetId}**, \n\nTài khoản của bạn đã bị **khóa quyền tham gia** các hoạt động kinh tế, minigame và giải trí trên hệ thống **MIMI BOT**.\n\n` +
                    `🏢 **Máy chủ:** ${guildName || 'Hệ thống Mimi'}\n` +
                    `📌 **Lý do cấm:** \`${reason || 'Vi phạm quy định giải trí'}\`` +
                    countStr + `\n` +
@@ -285,7 +288,7 @@ async function sendMinigameBanNotice(targetId, isBan, reason, authorUser, guildN
         } else {
             const uData = getUserData(targetId);
             const curCount = uData?.banHistory?.count || 0;
-            desc = `Chào **${userObj.username}**, \n\nTài khoản của bạn đã được **gỡ bỏ lệnh cấm** tính năng minigame & kinh tế trên hệ thống **MIMI BOT**.\n\n` +
+            desc = `Chào **${userObj?.username || targetId}**, \n\nTài khoản của bạn đã được **gỡ bỏ lệnh cấm** tính năng minigame & kinh tế trên hệ thống **MIMI BOT**.\n\n` +
                    `🏢 **Máy chủ:** ${guildName || 'Hệ thống Mimi'}\n` +
                    `👮 **Người thực hiện:** ${authorUser ? `${authorUser.username} (\`${authorUser.id}\`)` : 'Ban Quản Trị'}\n` +
                    `⏱️ **Thời điểm:** <t:${Math.floor(Date.now() / 1000)}:F>\n` +
@@ -299,19 +302,15 @@ async function sendMinigameBanNotice(targetId, isBan, reason, authorUser, guildN
             .setDescription(desc)
             .setTimestamp();
 
-        await userObj.send({ embeds: [embed] }).catch(() => null);
-        
-        const logChannelId = '1549668765137117205';
-        const logChannel = await client.channels.fetch(logChannelId).catch(() => null);
-        if (logChannel && logChannel.isTextBased?.()) {
-            await logChannel.send({ embeds: [embed] }).catch(() => null);
-        }
+        if (userObj) await userObj.send({ embeds: [embed] }).catch(() => null);
+        const alertChannel = await ensureGuildAlertChannel(targetGuild);
+        if (alertChannel) await alertChannel.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(() => null);
     } catch (err) {
         console.error('Lỗi khi gửi DM báo ban/unban:', err.message);
     }
 }
 
-function applyMinigameBan(userId, reason, customDurationMs = null, authorUser = null, guildName = null) {
+function applyMinigameBan(userId, reason, customDurationMs = null, authorUser = null, guildName = null, guildId = null) {
     if (!userId) return null;
     const uData = getUserData(userId);
     const now = Date.now();
@@ -352,12 +351,13 @@ function applyMinigameBan(userId, reason, customDurationMs = null, authorUser = 
         bannedBy: authorUser ? authorUser.id : client.user.id,
         expiresAt: expiresAt,
         banLevel: banCount,
-        isPermanent: isPermanent
+        isPermanent: isPermanent,
+        guildId: guildId || null
     };
 
     saveEconomy();
 
-    sendMinigameBanNotice(userId, true, uData.minigameBan.reason, authorUser || client.user, guildName || 'Hệ thống Mimi', expiresAt, banCount).catch(() => null);
+    sendMinigameBanNotice(userId, true, uData.minigameBan.reason, authorUser || client.user, guildName || 'Hệ thống Mimi', expiresAt, banCount, guildId).catch(() => null);
 
     return {
         banCount,
@@ -491,13 +491,83 @@ function getGuildConfig(guildId) {
             unverifyOnMute: false,
             donateChannelId: "",
             isTtsSetup: false,
-            ttsChannelId: ""
+            ttsChannelId: "",
+            economyAlertChannelId: ""
         };
         saveConfig(); // Lưu ngay vào file config.json
         console.log(`✅ Đã khởi tạo cấu hình mới cho server: ${guildId}`);
     }
     return config.guilds[guildId];
 }
+
+// Kênh nhận cảnh báo kinh tế, ban và Anti-Raid của từng server.
+// Kênh được tạo khi phát sinh cảnh báo đầu tiên để không dựng thêm kênh ở
+// những server chưa dùng các tính năng này.
+const alertChannelJobs = new Map();
+async function ensureGuildAlertChannel(guild) {
+    if (!guild?.id || !guild.channels?.cache) return null;
+    const current = alertChannelJobs.get(guild.id);
+    if (current) return current;
+
+    const job = (async () => {
+        const settings = getGuildConfig(guild.id);
+        let channel = settings.economyAlertChannelId
+            ? guild.channels.cache.get(settings.economyAlertChannelId)
+            : null;
+        if (!channel) {
+            channel = guild.channels.cache.find(item => item.type === ChannelType.GuildText && item.name === 'mimi-canh-bao');
+        }
+        if (!channel && typeof guild.channels.create === 'function') {
+            const botId = guild.members?.me?.id || client.user?.id;
+            const adminRoles = guild.roles?.cache
+                ? [...guild.roles.cache.values()]
+                    .filter(role => role.id !== guild.id && !role.managed && role.permissions?.has(PermissionFlagsBits.ManageGuild))
+                    .sort((a, b) => b.position - a.position).slice(0, 3)
+                : [];
+            const permissionOverwrites = [
+                { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] }
+            ];
+            if (botId) permissionOverwrites.push({
+                id: botId,
+                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory]
+            });
+            if (guild.ownerId) permissionOverwrites.push({
+                id: guild.ownerId,
+                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory]
+            });
+            for (const role of adminRoles) permissionOverwrites.push({
+                id: role.id,
+                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory]
+            });
+            channel = await guild.channels.create({
+                name: 'mimi-canh-bao',
+                type: ChannelType.GuildText,
+                topic: 'Cảnh báo kinh tế, ban và bảo mật do Mimi tự động ghi nhận',
+                permissionOverwrites,
+                reason: 'Tạo kênh cảnh báo riêng cho Mimi'
+            }).catch(err => {
+                console.warn(`[AlertChannel] Không tạo được kênh cảnh báo ở server ${guild.id}:`, err.message);
+                return null;
+            });
+        }
+        if (channel?.isTextBased?.() && settings.economyAlertChannelId !== channel.id) {
+            settings.economyAlertChannelId = channel.id;
+            saveConfig();
+        }
+        return channel?.isTextBased?.() ? channel : null;
+    })();
+    alertChannelJobs.set(guild.id, job);
+    try { return await job; } finally { if (alertChannelJobs.get(guild.id) === job) alertChannelJobs.delete(guild.id); }
+}
+
+antiRaid.setAlertSender(async (guild, embed) => {
+    const channel = await ensureGuildAlertChannel(guild);
+    if (!channel) return;
+    await channel.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(() => null);
+});
 
 function getAdminRoleMention(guild) {
     if (!guild?.roles?.cache) return 'Ban quản trị';
@@ -944,7 +1014,6 @@ if (fs.existsSync(economyPath)) {
 
 async function sendEconomyOwnerAlert(userId, guildId, totalEarned, threshold, currentBalance, sources) {
     try {
-        const ownerUser = await client.users.fetch(OWNER_ID).catch(() => null);
         const targetGuild = guildId ? client.guilds.cache.get(guildId) : null;
         const targetUser = await client.users.fetch(userId).catch(() => null);
         const dateStr = nowVN().toISOString().slice(0, 10).replace(/-/g, '');
@@ -971,14 +1040,13 @@ async function sendEconomyOwnerAlert(userId, guildId, totalEarned, threshold, cu
             .setFooter({ text: 'Mimi Economy Security Guard' });
         const alertPayload = embedToV2Payload(alertEmbed);
 
-        if (ownerUser) {
-            await ownerUser.send(alertPayload).catch(async (err) => {
-                console.warn(`⚠️ [Economy Alert] Không thể gửi DM cho Owner (${OWNER_ID}): ${err.message}`);
-                if (process.env.OWNER_LOG_CHANNEL_ID) {
-                    const logChan = client.channels.cache.get(process.env.OWNER_LOG_CHANNEL_ID);
-                    if (logChan) await logChan.send(alertPayload).catch(() => null);
-                }
+        const alertChannel = await ensureGuildAlertChannel(targetGuild);
+        if (alertChannel) {
+            await alertChannel.send({ ...alertPayload, allowedMentions: { parse: [] } }).catch(err => {
+                console.warn(`⚠️ [Economy Alert] Không thể gửi cảnh báo vào kênh server ${guildId}: ${err.message}`);
             });
+        } else {
+            console.warn(`⚠️ [Economy Alert] Không có kênh cảnh báo khả dụng ở server ${guildId || 'N/A'}.`);
         }
 
         // Gửi DM cảnh báo trực tiếp cho người chơi
@@ -1049,7 +1117,8 @@ function recordEconomyIncome(userId, guildId, amount, source) {
             `Kiếm quá 25,000,000 xu trong 1 ngày (Tổng thu nhập: ${user.dailyEarnings.totalEarned.toLocaleString()} xu)`,
             null, // Cấp bậc tự động: lần 1 = 1 ngày, lần 2 = 2 ngày, ..., lần 10 = vĩnh viễn
             client.user,
-            guildName
+            guildName,
+            guildId
         );
         sendEconomyOwnerAlert(userId, guildId, user.dailyEarnings.totalEarned, AUTO_BAN_THRESHOLD, user.balance, user.dailyEarnings.sources);
     }
@@ -1570,6 +1639,14 @@ function hiloDraw(deck) {
 function buildHiLoControls(game, isGameOver = false) {
     if (isGameOver) return [];
     const currentWin = Math.floor(game.bet * game.currentMultiplier);
+    if (game.maxReached) {
+        return [new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('hilo_cashout')
+                .setLabel(`💰 Thu thưởng tối đa (${currentWin.toLocaleString('vi-VN')} xu)`)
+                .setStyle(ButtonStyle.Success)
+        )];
+    }
     return [
         new ActionRowBuilder().addComponents(
             new ButtonBuilder()
@@ -1605,6 +1682,46 @@ function buildHiLoEmbed(game, statusText, statusColor = 0x5865F2) {
         )
         .setFooter({ text: '2 < 3 < … < 10 < J < Q < K < A · Bằng điểm giữ nguyên cược' })
         .setTimestamp();
+}
+
+function settleHiLoGame(game) {
+    if (!game || game.settled) return null;
+    game.settled = true;
+    if (game.timeoutHandle) clearTimeout(game.timeoutHandle);
+    game.timeoutHandle = null;
+    if (highLowGames.get(game.userId) === game) highLowGames.delete(game.userId);
+    const winAmount = Math.floor(game.bet * game.currentMultiplier);
+    const profit = winAmount - game.bet;
+    const userData = getUserData(game.userId);
+    userData.balance += winAmount;
+    if (profit > 0) {
+        recordEconomyIncome(game.userId, game.guildId, profit, 'hilo_win');
+        addTransaction(game.userId, 'in', profit, 'Thắng Cao Thấp (Hi-Lo)');
+    }
+    saveEconomy();
+    return { winAmount, profit, userData };
+}
+
+function scheduleHiLoTimeout(game, message) {
+    if (!game || !message) return;
+    if (game.timeoutHandle) clearTimeout(game.timeoutHandle);
+    game.timeoutHandle = setTimeout(async () => {
+        if (highLowGames.get(game.userId) !== game || game.settled) return;
+        const reminder = `⏰ <@${game.userId}> ván Cao Thấp chưa được rút tiền. Hệ thống sẽ tự động chốt sau **10 giây** với cả tiền cược và tiền thưởng hiện tại.`;
+        if (message.channel?.send) {
+            await message.channel?.send({ content: reminder, allowedMentions: { parse: [], users: [game.userId] } }).catch(() => null);
+        }
+        const reminderEmbed = buildHiLoEmbed(game, `⚠️ **Nhắc nhở:** Bạn chưa rút tiền. Sau 10 giây hệ thống sẽ tự động chốt **${Math.floor(game.bet * game.currentMultiplier).toLocaleString()} xu**.`, 0xF1C40F);
+        await message.edit({ embeds: [reminderEmbed], components: buildHiLoControls(game) }).catch(() => null);
+        game.timeoutHandle = setTimeout(async () => {
+            if (highLowGames.get(game.userId) !== game || game.settled) return;
+            const settled = settleHiLoGame(game);
+            if (!settled) return;
+            const timeoutEmbed = buildHiLoEmbed(game, `✅ Hệ thống đã tự động chốt sau thời gian nhắc nhở: **+${settled.winAmount.toLocaleString()} xu** (bao gồm cả tiền cược).\n💰 Số dư mới: **${settled.userData.balance.toLocaleString()} xu**`, 0x2ECC71);
+            await message.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => null);
+        }, 10_000);
+    }, 30_000);
+    game.timeoutHandle.unref?.();
 }
 
 function formatHiLoCardLabel(label) {
@@ -1829,6 +1946,72 @@ function getUserData(userId) {
         saveEconomy();
     }
     return economyData[userId];
+}
+
+const DAILY_QUESTS = Object.freeze([
+    { type: 'chat', target: 5, reward: 5000, label: 'Gửi 5 tin nhắn trong server' },
+    { type: 'daily', target: 1, reward: 7000, label: 'Điểm danh bằng lệnh `midaily`' },
+    { type: 'feed', target: 1, reward: 8000, label: 'Cho thú cưng ăn 1 lần' },
+    { type: 'harvest', target: 1, reward: 10000, label: 'Thu hoạch 1 ô cây trong nông trại' }
+]);
+
+function dailyQuestDateKey() {
+    return nowVN().toISOString().slice(0, 10);
+}
+
+function dailyQuestHash(value) {
+    let hash = 0;
+    for (const char of String(value || '')) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return hash;
+}
+
+function ensureDailyQuest(userId, userData = getUserData(userId)) {
+    const dateKey = dailyQuestDateKey();
+    if (!userData.dailyQuest || userData.dailyQuest.dateKey !== dateKey) {
+        const template = DAILY_QUESTS[dailyQuestHash(`${userId}:${dateKey}`) % DAILY_QUESTS.length];
+        userData.dailyQuest = {
+            dateKey,
+            type: template.type,
+            target: template.target,
+            progress: 0,
+            reward: template.reward,
+            claimed: false
+        };
+        saveEconomy();
+    }
+    return userData.dailyQuest;
+}
+
+function dailyQuestTemplate(quest) {
+    return DAILY_QUESTS.find(item => item.type === quest?.type) || DAILY_QUESTS[0];
+}
+
+function dailyQuestText(quest) {
+    const template = dailyQuestTemplate(quest);
+    const status = quest.claimed ? 'Đã nhận thưởng' : quest.progress >= quest.target ? 'Đã hoàn thành · dùng `minhiemvu nhan` để nhận' : 'Đang thực hiện';
+    return `🎯 **Nhiệm vụ hôm nay:** ${template.label}\n📊 Tiến độ: **${Math.min(quest.progress, quest.target)}/${quest.target}**\n💰 Thưởng: **${quest.reward.toLocaleString()} xu**\n📌 Trạng thái: ${status}`;
+}
+
+function advanceDailyQuest(userId, type, amount = 1) {
+    const userData = getUserData(userId);
+    const quest = ensureDailyQuest(userId, userData);
+    if (quest.type !== type || quest.claimed || quest.progress >= quest.target) return quest;
+    quest.progress = Math.min(quest.target, quest.progress + Math.max(1, Number(amount) || 1));
+    saveEconomy();
+    return quest;
+}
+
+function claimDailyQuest(userId, guildId = null) {
+    const userData = getUserData(userId);
+    const quest = ensureDailyQuest(userId, userData);
+    if (quest.claimed) return { ok: false, quest, message: 'Bạn đã nhận thưởng nhiệm vụ hôm nay rồi.' };
+    if (quest.progress < quest.target) return { ok: false, quest, message: 'Bạn chưa hoàn thành nhiệm vụ hôm nay.' };
+    quest.claimed = true;
+    userData.balance += quest.reward;
+    recordEconomyIncome(userId, guildId, quest.reward, 'daily_quest');
+    addTransaction(userId, 'in', quest.reward, 'Thưởng nhiệm vụ hằng ngày');
+    saveEconomy();
+    return { ok: true, quest, reward: quest.reward };
 }
 
 // -----------------------------------------------------------------
@@ -3768,6 +3951,7 @@ async function searchSoundcloud(query, hints = {}) {
             url: item.webpage_url || item.url,
             duration: Number(item.duration) || 0,
             thumbnail: item.thumbnail || null,
+            author: item.uploader || item.artist || item.creator || null,
             source: 'SoundCloud'
         };
     } catch {
@@ -3975,7 +4159,15 @@ async function resolveDirectUrl(url) {
         title: item.title || 'Không rõ tiêu đề',
         url: item.webpage_url || item.original_url || url,
         duration: Number(item.duration) || 0,
-        thumbnail: item.thumbnail || (Array.isArray(item.thumbnails) ? item.thumbnails[item.thumbnails.length - 1]?.url : null) || null
+        thumbnail: item.thumbnail || (Array.isArray(item.thumbnails) ? item.thumbnails[item.thumbnails.length - 1]?.url : null) || null,
+        author: item.uploader || item.channel || item.artist || item.creator || null,
+        source: String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('soundcloud')
+            ? 'SoundCloud'
+            : String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('bandcamp')
+                ? 'Bandcamp'
+                : String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('twitch')
+                    ? 'Twitch'
+                    : 'Nguồn ngoài YouTube'
     };
 }
 
@@ -6790,6 +6982,30 @@ async function postUpdateAnnouncement() {
     }
 }
 
+function rememberPetAlertTarget(pet, source) {
+    if (!pet || !source) return false;
+    const guildId = source.guild?.id || source.guildId || null;
+    const channelId = source.channel?.id || source.channelId || null;
+    if (!guildId && !channelId) return false;
+    const changed = pet.alertGuildId !== guildId || pet.alertChannelId !== channelId;
+    pet.alertGuildId = guildId;
+    pet.alertChannelId = channelId;
+    return changed;
+}
+
+async function sendPetLifecycleNotice(userId, pet, text) {
+    const content = `<@${userId}> ${text}`;
+    const guild = pet?.alertGuildId ? client.guilds.cache.get(pet.alertGuildId) : null;
+    const channel = guild?.channels?.cache?.get(pet.alertChannelId);
+    if (channel?.isTextBased?.()) {
+        const sent = await channel.send({ content, allowedMentions: { parse: [], users: [userId] } }).then(() => true).catch(() => false);
+        if (sent) return true;
+    }
+    const user = await client.users.fetch(userId).catch(() => null);
+    if (user) return user.send({ content: text }).then(() => true).catch(() => false);
+    return false;
+}
+
 // -----------------------------------------------------------------
 // 🚀 ĐỒNG BỘ LỆNH SLASH COMMANDS
 // -----------------------------------------------------------------
@@ -6805,9 +7021,10 @@ client.once('clientReady', async () => {
             const uData = economyData[userId];
             if (uData && uData.minigameBan && uData.minigameBan.banned && uData.minigameBan.expiresAt) {
                 if (now > uData.minigameBan.expiresAt) {
+                    const banGuildId = uData.minigameBan.guildId || null;
                     delete uData.minigameBan;
                     changed = true;
-                    sendMinigameBanNotice(userId, false, '', client.user, 'Hệ thống Mimi').catch(() => null);
+                    sendMinigameBanNotice(userId, false, '', client.user, 'Hệ thống Mimi', null, null, banGuildId).catch(() => null);
                 }
             }
         }
@@ -6815,50 +7032,59 @@ client.once('clientReady', async () => {
     }, 60000).unref();
 
     // 🐾 Pet decay interval - giảm độ no & vui vẻ theo thời gian (100% → 0% trong 12 giờ)
-    // Chạy mỗi 10 phút, mỗi lần giảm ~1.39 điểm (100 / (12*6) ≈ 1.39)
+    // Cảnh báo chỉ phát một lần ở mốc 20% và một lần ở mốc 10%.
     setInterval(async () => {
         let changed = false;
         const now = Date.now();
-        
+
         for (const userId in economyData) {
             const uData = economyData[userId];
             if (!uData || !uData.pet) continue;
-            
             const pet = uData.pet;
-            const oldHunger = pet.hunger;
-            const oldHappiness = pet.happiness;
-            if (!applyPetDecayRealtime(pet, now)) continue;
-            changed = true;
-            
-            // 🔔 Gửi DM nhắc nhở khi chỉ số về 20% hoặc thấp hơn
-            if ((pet.hunger <= 20 || pet.happiness <= 20) && (oldHunger > 20 || oldHappiness > 20)) {
-                if (!pet.petDmWarnings) pet.petDmWarnings = 0;
-                pet.petDmWarnings += 1;
-                
-                try {
-                    const dmUser = await client.users.fetch(userId).catch(() => null);
-                    if (dmUser) {
-                        const hungerBar = pet.hunger <= 20 ? `🔴 **Độ no:** ${pet.hunger}/100 — RẤT ĐÓI!` : `🟡 **Độ no:** ${pet.hunger}/100`;
-                        const happyBar = pet.happiness <= 20 ? `🔴 **Vui vẻ:** ${pet.happiness}/100 — RẤT BUỒN!` : `🟡 **Vui vẻ:** ${pet.happiness}/100`;
-                        
-                        let warningText = `⚠️ **CẢNH BÁO THÚ CƯNG!**\n\n` +
-                            `${pet.emoji} **${pet.name}** của bạn đang cần được chăm sóc!\n` +
-                            `${hungerBar}\n${happyBar}\n\n` +
-                            `Hãy dùng lệnh \`mipet\` để cho ăn và chơi cùng nhé!`;
-                        
-                        if (pet.petDmWarnings >= 2) {
-                            warningText += `\n\n💡 **Nhắc nhở:** Hãy cho pet ăn (\`mipet\`) để pet luôn vui vẻ và nhận thêm nhiều may mắn nhé!`;
-                        }
-                        
-                        await dmUser.send({ content: warningText }).catch(() => null);
-                    }
-                } catch (e) {
-                    // Bỏ qua nếu không gửi được DM
-                }
-                
-                if (pet.petDmWarnings >= 3) {
-                    pet.petDmWarnings = 0; // Reset bộ đếm nhắc nhở
-                }
+            if (!pet.lastFedAt) {
+                // Pet cũ chưa có mốc cho ăn. Khởi tạo từ lần scheduler đầu tiên
+                // để không xóa nhầm dữ liệu cũ khi nâng cấp.
+                pet.lastFedAt = now;
+                changed = true;
+            }
+            if (pet.warningLevel === undefined || pet.warningLevel === null) {
+                // Pet cũ chưa có mốc cảnh báo sẽ được xử lý như chưa gửi cảnh báo.
+                // Vòng lặp hiện tại sẽ gửi đúng mốc đang chạm rồi lưu lại để không lặp.
+                pet.warningLevel = 0;
+                changed = true;
+            }
+
+            if (now - pet.lastFedAt >= 2 * 24 * 60 * 60 * 1000) {
+                const penalty = 10_000_000;
+                const deducted = Math.min(Math.max(Number(uData.balance) || 0, 0), penalty);
+                uData.balance = Math.max(0, (Number(uData.balance) || 0) - penalty);
+                addTransaction(userId, 'out', deducted, 'Thu hồi phạt do bỏ đói pet 2 ngày');
+                const oldPet = { ...pet };
+                delete uData.pet;
+                if (uData.cooldowns) delete uData.cooldowns.pet_play;
+                changed = true;
+                await sendPetLifecycleNotice(userId, oldPet,
+                    `🚨 **${oldPet.emoji || '🐾'} ${oldPet.name || 'Thú cưng'} đã bị xóa** vì bạn không cho ăn trong 2 ngày. Hệ thống đã thu hồi **${deducted.toLocaleString()} xu** (mức phạt tối đa 10,000,000 xu).`);
+                continue;
+            }
+
+            const decayed = applyPetDecayRealtime(pet, now);
+            if (decayed) changed = true;
+            const stage = Math.min(Number(pet.hunger) || 0, Number(pet.happiness) || 0) <= 10 ? 10
+                : Math.min(Number(pet.hunger) || 0, Number(pet.happiness) || 0) <= 20 ? 20 : 0;
+            if (stage === 0 && pet.warningLevel !== 0) {
+                pet.warningLevel = 0;
+                changed = true;
+            } else if (stage > 0 && stage !== pet.warningLevel) {
+                pet.warningLevel = stage;
+                changed = true;
+                const hungerText = pet.hunger <= stage ? `🔴 **Độ no:** ${pet.hunger}/100` : `🟡 **Độ no:** ${pet.hunger}/100`;
+                const happyText = pet.happiness <= stage ? `🔴 **Vui vẻ:** ${pet.happiness}/100` : `🟡 **Vui vẻ:** ${pet.happiness}/100`;
+                const warningText = `⚠️ **CẢNH BÁO THÚ CƯNG — MỐC ${stage}%**\n\n` +
+                    `${pet.emoji || '🐾'} **${pet.name || 'Thú cưng'}** đang cần được chăm sóc.\n` +
+                    `${hungerText}\n${happyText}\n\n` +
+                    `Hãy dùng lệnh \`mipet\` để cho ăn và chơi cùng nhé!`;
+                await sendPetLifecycleNotice(userId, pet, warningText);
             }
         }
         if (changed) saveEconomy();
@@ -6922,6 +7148,11 @@ client.once('clientReady', async () => {
     }, 15000);
 
     const commands = [
+        new SlashCommandBuilder()
+            .setName('nhiemvu')
+            .setDescription('Xem hoặc nhận thưởng nhiệm vụ ngẫu nhiên hằng ngày')
+            .addStringOption(o => o.setName('hanh_dong').setDescription('Để trống để xem, chọn nhận để lấy thưởng khi đã hoàn thành')
+                .addChoices({ name: 'Xem nhiệm vụ', value: 'xem' }, { name: 'Nhận thưởng', value: 'nhan' })),
         new SlashCommandBuilder()
             .setName('lichsugiaodich')
             .setDescription('Xem lịch sử biến động số dư (Give, Bán đồ, v.v.)')
@@ -8276,8 +8507,14 @@ client.on('messageCreate', async (message) => {
     const cooldownSeconds = Number(process.env.OWNER_NOTIFICATION_COOLDOWN_SECONDS) || 30;
 
     // Direct Message (DM) to Bot
-    if (!message.guild && forwardDMs) {
-        if (message.author.id === OWNER_ID) return;
+    if (!message.guild) {
+        const replyKey = `bot_reply_dm:${message.author.id}`;
+        if (!buttonCooldowns.has(replyKey)) {
+            buttonCooldowns.set(replyKey, true);
+            setTimeout(() => buttonCooldowns.delete(replyKey), Math.min(cooldownSeconds, 10) * 1000);
+            await message.reply({ content: `👋 Mimi đã nhận được tin nhắn của bạn. Bạn có thể mô tả yêu cầu rõ hơn, hoặc tham gia máy chủ hỗ trợ: ${SUPPORT_LINK}`, allowedMentions: { repliedUser: false } }).catch(() => null);
+        }
+        if (!forwardDMs || message.author.id === OWNER_ID) return;
         const cooldownKey = `owner_dm:${message.author.id}`;
         if (!buttonCooldowns.has(cooldownKey)) {
             buttonCooldowns.set(cooldownKey, true);
@@ -8285,7 +8522,7 @@ client.on('messageCreate', async (message) => {
 
             const ownerUser = await client.users.fetch(OWNER_ID).catch(() => null);
             if (ownerUser) {
-                const attachmentsText = message.attachments.size > 0 
+                const attachmentsText = message.attachments.size > 0
                     ? `\n📎 File đính kèm (${message.attachments.size}): ` + message.attachments.map(a => a.url).join(', ')
                     : '';
 
@@ -8298,19 +8535,25 @@ client.on('messageCreate', async (message) => {
                         `**Nội dung tin nhắn:**\n${message.content || '*(Không có văn bản)*'}${attachmentsText}`
                     )
                     .setFooter({ text: 'MIMI BOT Notification System' });
-
                 await ownerUser.send(embedToV2Payload(dmEmbed)).catch(() => null);
             }
-
-            await message.channel.send({
-                content: `👋 Mimi đã nhận được tin nhắn của bạn và chuyển đến đội ngũ quản trị.\nBạn cũng có thể tham gia máy chủ hỗ trợ: ${SUPPORT_LINK}`
-            }).catch(() => null);
         }
         return;
     }
 
     // Direct Mention to Bot in Server
-    if (message.guild && forwardMentions && message.mentions.has(client.user) && !message.mentions.everyone && !message.content.startsWith('/')) {
+    if (message.guild && message.mentions.has(client.user) && !message.mentions.everyone && !message.content.startsWith('/')) {
+        const replyKey = `bot_reply_mention:${message.author.id}`;
+        if (!buttonCooldowns.has(replyKey)) {
+            buttonCooldowns.set(replyKey, true);
+            setTimeout(() => buttonCooldowns.delete(replyKey), Math.min(cooldownSeconds, 10) * 1000);
+            const cleanContent = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
+            const answer = cleanContent
+                ? `👋 Mimi đã nhận được lời nhắn của bạn: **${cleanContent.slice(0, 300)}**. Dùng lệnh **mihelp** để xem tính năng.`
+                : '👋 Mimi đây. Bạn cần mình hỗ trợ gì? Dùng lệnh **mihelp** để xem các lệnh.';
+            await message.reply({ content: answer, allowedMentions: { repliedUser: false } }).catch(() => null);
+        }
+        if (!forwardMentions) return;
         const cooldownKey = `owner_mention:${message.author.id}`;
         if (!buttonCooldowns.has(cooldownKey)) {
             buttonCooldowns.set(cooldownKey, true);
@@ -8759,6 +9002,7 @@ client.on('messageCreate', async (message) => {
             }
         }
     }
+    advanceDailyQuest(userId, 'chat', 1);
 
     // 🎵 MIMI BOT 100% MIỄN PHÍ TRỌN ĐỜI - KHÔNG GIỚI HẠN LỆNH PREFIX
 
@@ -9182,7 +9426,7 @@ if (command === 'mibanminigame' || command === 'mibanmg') {
         }
         const reason = reasonParts.join(' ') || 'Vi phạm quy định giải trí (Ban thủ công)';
 
-        const banResult = applyMinigameBan(targetId, reason, durationMs, message.author, message.guild?.name);
+        const banResult = applyMinigameBan(targetId, reason, durationMs, message.author, message.guild?.name, message.guild?.id);
 
         let timeNotice = '';
         if (banResult.isPermanent) {
@@ -9244,7 +9488,7 @@ if (command === 'mibanminigame' || command === 'mibanmg') {
             flushEconomy();
         }
 
-        await sendMinigameBanNotice(targetId, false, '', message.author, message.guild?.name);
+        await sendMinigameBanNotice(targetId, false, '', message.author, message.guild?.name, null, null, message.guild?.id);
 
         const curCount = uData?.banHistory?.count || 0;
         return message.reply({
@@ -9331,9 +9575,20 @@ if (command === 'mibanminigame' || command === 'mibanmg') {
         userData.balance += reward;
         recordEconomyIncome(userId, message.guild?.id, reward, 'daily');
         userData.lastDailyTimestamp = nowMs;
+        const quest = advanceDailyQuest(userId, 'daily', 1);
         saveEconomy();
 
-        return message.reply({ content: `🎁 **${message.author.username}** điểm danh thành công và nhận được **+${reward.toLocaleString()} xu**!`, allowedMentions: { repliedUser: false } });
+        return message.reply({ content: `🎁 **${message.author.username}** điểm danh thành công và nhận được **+${reward.toLocaleString()} xu**!\n\n${dailyQuestText(quest)}`, allowedMentions: { repliedUser: false } });
+    }
+
+    if (command === 'minhiemvu' || command === 'miquest') {
+        const quest = ensureDailyQuest(userId);
+        if (['nhan', 'claim', 'nhanthuong'].includes(String(args[1] || '').toLowerCase())) {
+            const result = claimDailyQuest(userId, message.guild?.id);
+            if (!result.ok) return message.reply({ content: `❌ ${result.message}\n\n${dailyQuestText(result.quest)}`, allowedMentions: { repliedUser: false } });
+            return message.reply({ content: `🎉 Bạn đã nhận **+${result.reward.toLocaleString()} xu** từ nhiệm vụ hôm nay!\n\n${dailyQuestText(result.quest)}`, allowedMentions: { repliedUser: false } });
+        }
+        return message.reply({ content: dailyQuestText(quest) + '\n\nDùng `minhiemvu nhan` khi hoàn thành để nhận thưởng.', allowedMentions: { repliedUser: false } });
     }
 
     // ==========================================
@@ -9421,6 +9676,7 @@ if (command === 'mibanminigame' || command === 'mibanmg') {
         if (harvestedCrops.length > 0) {
             userData.balance += totalCoins;
             recordEconomyIncome(userId, message.guild?.id, totalCoins, 'farm_harvest');
+            advanceDailyQuest(userId, 'harvest', 1);
             saveEconomy();
             return message.reply(
                 `🎉 **BỘI THU RỒI!** Bạn đã thu hoạch thành công:\n` +
@@ -9925,6 +10181,7 @@ async function saveUserBackground(uId, url) {
         }
 
         const pet = userData.pet;
+        if (rememberPetAlertTarget(pet, message)) saveEconomy();
         const changed = applyPetDecayRealtime(pet);
         if (changed) saveEconomy();
 
@@ -10035,7 +10292,8 @@ async function saveUserBackground(uId, url) {
                 `Chuyển quá giới hạn 5,000,000 xu một lần`,
                 null, // Theo cấp bậc: Lần n = n ngày, 10 lần = vĩnh viễn
                 client.user,
-                message.guild?.name
+                message.guild?.name,
+                message.guild?.id
             );
             
             const timeNotice = banResult.isPermanent ? '❌ **VĨNH VIỄN** (Do vi phạm 10 lần trong tháng)' : `**${banResult.banCount} ngày** (Cấp độ phạt: Lần ${banResult.banCount}/10)`;
@@ -10832,18 +11090,7 @@ async function saveUserBackground(uId, url) {
 
         if (!sent) return;
         game.message = sent;
-
-        game.timeoutHandle = setTimeout(async () => {
-            if (highLowGames.get(userId) === game) {
-                highLowGames.delete(userId);
-                const autoWin = Math.floor(game.bet * game.currentMultiplier);
-                const uData = getUserData(userId);
-                uData.balance += autoWin;
-                saveEconomy();
-                const timeoutEmbed = buildHiLoEmbed(game, `⏰ Hết thời gian thao tác! Bot đã tự động chốt tiền thưởng **+${autoWin.toLocaleString()} xu** cho bạn.`, 0x2ECC71);
-                await sent.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => null);
-            }
-        }, 60_000);
+        scheduleHiLoTimeout(game, sent);
 
         return;
     }
@@ -11192,7 +11439,7 @@ async function saveUserBackground(uId, url) {
         const query = message.content.slice(args[0].length).trim();
         if (!query) {
             return message.reply({
-                content: `❌ Vui lòng nhập tên bài hát hoặc link YouTube!\nCú pháp: \`${command} [tên bài hát / link]\``,
+                content: `❌ Vui lòng nhập tên bài hát hoặc link YouTube/SoundCloud!\nCú pháp: \`${command} [tên bài hát / link]\`\n💡 Dùng tiền tố \`sc:\` để tìm thẳng trên SoundCloud.`,
                 allowedMentions: { repliedUser: false }
             });
         }
@@ -11249,7 +11496,7 @@ async function saveUserBackground(uId, url) {
 
     // --- B. TÍNH NĂNG TỰ ĐỘNG CÀY XP KHI CHAT BÌNH THƯỜNG ---
     const allowedPrefixes = [
-        'midaily','mid','miprofile','mip','micf','micoinflip',
+        'midaily','mid','minhiemvu','miquest','miprofile','mip','micf','micoinflip',
         'migive','mig','micash','mic','misay','mis',
         'mid6','mixucxac','mitx','mitaixiu','mig3','midoanso','mitop','mit',
         'mibc','mibaucua','mikbg','mikeobuagiay','misl','mislot',
@@ -11263,7 +11510,7 @@ async function saveUserBackground(uId, url) {
         'micaoca','mipet','mibanca',
         'midao','midaokimcuong','mimines','mimine','micaothap','mict','miaddemoji',
         // Prefix động của server
-        `${serverPrefix}daily`,`${serverPrefix}d`,`${serverPrefix}profile`,`${serverPrefix}p`,
+        `${serverPrefix}daily`,`${serverPrefix}d`,`${serverPrefix}nhiemvu`,`${serverPrefix}quest`,`${serverPrefix}profile`,`${serverPrefix}p`,
         `${serverPrefix}coinflip`,`${serverPrefix}cf`,`${serverPrefix}sl`,
         `${serverPrefix}give`,`${serverPrefix}cash`,`${serverPrefix}c`,
         `${serverPrefix}say`,`${serverPrefix}s`,
@@ -11417,6 +11664,15 @@ client.on('interactionCreate', async interaction => {
     // ==========================================
     if (interaction.isChatInputCommand()) {
         const { commandName, options } = interaction;
+        if (commandName === 'nhiemvu') {
+            const quest = ensureDailyQuest(user.id);
+            if (options.getString('hanh_dong') === 'nhan') {
+                const result = claimDailyQuest(user.id, guild.id);
+                if (!result.ok) return interaction.reply({ content: `❌ ${result.message}\n\n${dailyQuestText(result.quest)}`, flags: MessageFlags.Ephemeral });
+                return interaction.reply({ content: `🎉 Bạn đã nhận **+${result.reward.toLocaleString()} xu** từ nhiệm vụ hôm nay!\n\n${dailyQuestText(result.quest)}`, flags: MessageFlags.Ephemeral });
+            }
+            return interaction.reply({ content: dailyQuestText(quest) + '\n\nKhi hoàn thành, dùng `/nhiemvu hanh_dong:Nhận thưởng`.', flags: MessageFlags.Ephemeral });
+        }
         if (commandName.startsWith('reactionrole-') && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
             return interaction.reply({ content: 'Bạn cần quyền Quản lý vai trò.', flags: MessageFlags.Ephemeral });
         }
@@ -12358,7 +12614,7 @@ client.on('interactionCreate', async interaction => {
             }
             const reason = options.getString('lý_do') || 'Vi phạm quy định giải trí (Ban thủ công)';
             
-            const banResult = applyMinigameBan(targetUser.id, reason, durationMs, interaction.user, interaction.guild?.name);
+            const banResult = applyMinigameBan(targetUser.id, reason, durationMs, interaction.user, interaction.guild?.name, interaction.guild?.id);
 
             let timeNotice = '';
             if (banResult.isPermanent) {
@@ -12397,7 +12653,7 @@ client.on('interactionCreate', async interaction => {
                 flushEconomy();
             }
 
-            await sendMinigameBanNotice(targetUser.id, false, '', interaction.user, interaction.guild?.name);
+            await sendMinigameBanNotice(targetUser.id, false, '', interaction.user, interaction.guild?.name, null, null, interaction.guild?.id);
 
             const curCount = uData?.banHistory?.count || 0;
             return interaction.editReply({
@@ -12614,18 +12870,7 @@ client.on('interactionCreate', async interaction => {
 
             const sent = await interaction.reply({ embeds: [embed], components: rows, fetchReply: true });
             game.message = sent;
-
-            game.timeoutHandle = setTimeout(async () => {
-                if (highLowGames.get(user.id) === game) {
-                    highLowGames.delete(user.id);
-                    const autoWin = Math.floor(game.bet * game.currentMultiplier);
-                    const uData = getUserData(user.id);
-                    uData.balance += autoWin;
-                    saveEconomy();
-                    const timeoutEmbed = buildHiLoEmbed(game, `⏰ Hết thời gian thao tác! Bot đã tự động chốt tiền thưởng **+${autoWin.toLocaleString()} xu** cho bạn.`, 0x2ECC71);
-                    await sent.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => null);
-                }
-            }, 60_000);
+            scheduleHiLoTimeout(game, sent);
 
             return;
         }
@@ -15089,7 +15334,7 @@ if (commandName === 'changelog') {
                     { name: '🌾 `mithuhoach` / `mith`', value: 'Thu hoạch tất cả cây đã chín rộ lấy Xu và nông sản.' },
                     { name: '🧺 `mibannongsan` / `mibns`', value: 'Bán toàn bộ nông sản tích trữ trong kho lấy Xu thưởng.' },
                     { name: '🛒 `mishop` / `mis` / `/shop`', value: 'Chọn hạt giống rồi nhập số lượng 1–9999 trong biểu mẫu để mua nhiều hạt một lần. Có thể Mua thêm ô đất (tối đa 9 ô), Nhẫn Cưới, Ảnh Bìa Profile.' },
-                    { name: '🎁 `midaily` / `mid`', value: 'Điểm danh hàng ngày nhận **1,000 xu**. Cooldown 24h.' },
+                    { name: '🎁 `midaily` / `mid` · `minhiemvu` / `/nhiemvu`', value: 'Điểm danh hàng ngày nhận **1,000 xu** và Mimi giao một nhiệm vụ ngẫu nhiên mỗi ngày. Dùng `minhiemvu nhan` để nhận thưởng nhiệm vụ.' },
                     { name: '👤 `miprofile` / `mip`', value: 'Xem hồ sơ cá nhân: Cấp độ, thanh XP, số dư ví, tình trạng kết hôn.' },
                     { name: '💳 `micash` / `mic`', value: 'Xem nhanh số dư ví hiện có.' },
                     { name: '💸 `migive @người [số]` / `mig`', value: 'Chuyển xu cho người khác trong server.' },
@@ -15338,6 +15583,7 @@ if (commandName === 'changelog') {
             if (harvestedCrops.length > 0) {
                 userData.balance += totalCoins;
                 recordEconomyIncome(interaction.user.id, interaction.guild?.id, totalCoins, 'farm_harvest');
+                advanceDailyQuest(interaction.user.id, 'harvest', 1);
                 saveEconomy();
                 const payload = buildFarmPayload(interaction.user, userData);
                 await interaction.update(payload).catch(() => null);
@@ -15635,6 +15881,10 @@ if (commandName === 'changelog') {
                 hunger: 60,
                 happiness: 60,
                 lastDecay: Date.now(),
+                lastFedAt: Date.now(),
+                warningLevel: 0,
+                alertGuildId: interaction.guild?.id || null,
+                alertChannelId: interaction.channel?.id || null,
                 petDmWarnings: 0
             };
             saveEconomy();
@@ -15659,6 +15909,10 @@ if (commandName === 'changelog') {
             if (!userData.pet) return interaction.reply({ content: '❌ Bạn chưa có thú cưng! Hãy dùng `mipet` để nhận nuôi bé nhé.', flags: MessageFlags.Ephemeral });
 
             const pet = userData.pet;
+            const petTargetChanged = pet.alertGuildId !== interaction.guild?.id || pet.alertChannelId !== interaction.channel?.id;
+            pet.alertGuildId = interaction.guild?.id || null;
+            pet.alertChannelId = interaction.channel?.id || null;
+            if (petTargetChanged) saveEconomy();
             if (applyPetDecayRealtime(pet)) saveEconomy();
 
             // Nút Đổi Tên Thú Cưng (Hiện Modal)
@@ -15696,7 +15950,11 @@ if (commandName === 'changelog') {
                 userData.balance -= 10000;
                 pet.hunger = Math.min(100, pet.hunger + 15);
                 pet.xp += 15;
+                pet.lastFedAt = Date.now();
+                if (typeof advanceDailyQuest === 'function') advanceDailyQuest(interaction.user.id, 'feed', 1);
                 pet.petDmWarnings = 0;
+                if (Math.min(pet.hunger, pet.happiness) > 20) pet.warningLevel = 0;
+                else if (Math.min(pet.hunger, pet.happiness) > 10) pet.warningLevel = 20;
 
                 let levelUpMsg = '';
                 while (pet.xp >= pet.level * 100) {
@@ -15727,6 +15985,8 @@ if (commandName === 'changelog') {
                 pet.happiness = Math.min(100, pet.happiness + 15);
                 pet.xp += 20;
                 pet.petDmWarnings = 0;
+                if (Math.min(pet.hunger, pet.happiness) > 20) pet.warningLevel = 0;
+                else if (Math.min(pet.hunger, pet.happiness) > 10) pet.warningLevel = 20;
 
                 let levelUpMsg = '';
                 while (pet.xp >= pet.level * 100) {
@@ -16234,22 +16494,17 @@ if (commandName === 'changelog') {
                 if (game.streak === 0) {
                     return interaction.reply({ content: '❌ Bạn cần đoán đúng ít nhất 1 lần để có thể rút tiền!', flags: MessageFlags.Ephemeral });
                 }
-                highLowGames.delete(user.id);
-                const winAmount = Math.floor(game.bet * game.currentMultiplier);
-                const profit = winAmount - game.bet;
-                const userData = getUserData(user.id);
-                userData.balance += winAmount;
-                if (profit > 0) {
-                    recordEconomyIncome(user.id, guild.id, profit, 'hilo_win');
-                    addTransaction(user.id, 'in', profit, 'Thắng Cao Thấp (Hi-Lo)');
-                }
-                saveEconomy();
+                const settled = settleHiLoGame(game);
+                if (!settled) return interaction.reply({ content: '❌ Ván này đã được chốt rồi.', flags: MessageFlags.Ephemeral });
 
-                const cashoutEmbed = buildHiLoEmbed(game, `🎉 **RÚT TIỀN THÀNH CÔNG!**\nBạn đã chốt thưởng với chuỗi **${game.streak} lần đoán đúng** và thu về **+${winAmount.toLocaleString()} xu** (x${game.currentMultiplier.toFixed(2)})!\n💰 Số dư mới: **${userData.balance.toLocaleString()} xu**`, 0x2ECC71);
+                const cashoutEmbed = buildHiLoEmbed(game, `🎉 **RÚT TIỀN THÀNH CÔNG!**\nBạn đã chốt thưởng với chuỗi **${game.streak} lần đoán đúng** và thu về **+${settled.winAmount.toLocaleString()} xu** (x${game.currentMultiplier.toFixed(2)})!\n💰 Số dư mới: **${settled.userData.balance.toLocaleString()} xu**`, 0x2ECC71);
                 return interaction.update({ embeds: [cashoutEmbed], components: [] }).catch(() => null);
             }
 
             // Đoán Cao Hơn hoặc Thấp Hơn
+            if (game.maxReached) {
+                return interaction.reply({ content: '✅ Bạn đã đạt mức thưởng tối đa. Hãy bấm **Rút Tiền** để chốt ván.', flags: MessageFlags.Ephemeral });
+            }
             const choice = customId === 'hilo_higher' ? 'higher' : 'lower';
             const nextCard = hiloDraw(game.deck);
             const prevCard = game.currentCard;
@@ -16259,17 +16514,7 @@ if (commandName === 'changelog') {
             if (nextCard.v === prevCard.v) {
                 game.currentCard = nextCard;
                 const tieEmbed = buildHiLoEmbed(game, `🤝 **HÒA! BẰNG ĐIỂM (${nextCard.label})!**\nCả 2 lá đều có giá trị **${nextCard.v}**. Giữ nguyên hệ số và bạn được đoán tiếp!`, 0xF1C40F);
-                game.timeoutHandle = setTimeout(async () => {
-                    if (highLowGames.get(user.id) === game) {
-                        highLowGames.delete(user.id);
-                        const autoWin = Math.floor(game.bet * game.currentMultiplier);
-                        const uData = getUserData(user.id);
-                        uData.balance += autoWin;
-                        saveEconomy();
-                        const timeEmbed = buildHiLoEmbed(game, `⏰ Hết thời gian! Bot đã tự động chốt rút tiền **+${autoWin.toLocaleString()} xu** cho bạn.`, 0x2ECC71);
-                        await interaction.message.edit({ embeds: [timeEmbed], components: [] }).catch(() => null);
-                    }
-                }, 60_000);
+                scheduleHiLoTimeout(game, interaction.message);
                 return interaction.update({ embeds: [tieEmbed], components: buildHiLoControls(game) }).catch(() => null);
             }
 
@@ -16292,21 +16537,14 @@ if (commandName === 'changelog') {
             game.streak++;
             game.currentCard = nextCard;
             game.currentMultiplier = HILO_MULTIPLIERS[Math.min(game.streak, HILO_MULTIPLIERS.length - 1)];
+            game.maxReached = game.streak >= HILO_MULTIPLIERS.length - 1;
 
             const nextWin = Math.floor(game.bet * game.currentMultiplier);
-            const winEmbed = buildHiLoEmbed(game, `🎯 **CHÍNH XÁC! LÁ TIẾP THEO LÀ [ ${nextCard.label} ]!**\nChuỗi đoán đúng tăng lên **${game.streak} ván** (Hệ số: **x${game.currentMultiplier.toFixed(2)}**).\nTiền thưởng hiện tại: **+${nextWin.toLocaleString()} xu**!\nBạn muốn đoán tiếp hay **Rút Tiền**?`, 0x57F287);
+            const winEmbed = buildHiLoEmbed(game, game.maxReached
+                ? `🎯 **CHÍNH XÁC!** Bạn đã đạt mức thưởng tối đa **${nextWin.toLocaleString()} xu**. Các lượt đoán đã dừng, hãy bấm **Rút Tiền** để chốt.`
+                : `🎯 **CHÍNH XÁC! LÁ TIẾP THEO LÀ [ ${nextCard.label} ]!**\nChuỗi đoán đúng tăng lên **${game.streak} ván** (Hệ số: **x${game.currentMultiplier.toFixed(2)}**).\nTiền thưởng hiện tại: **+${nextWin.toLocaleString()} xu**!\nBạn muốn đoán tiếp hay **Rút Tiền**?`, 0x57F287);
 
-            game.timeoutHandle = setTimeout(async () => {
-                if (highLowGames.get(user.id) === game) {
-                    highLowGames.delete(user.id);
-                    const autoWin = Math.floor(game.bet * game.currentMultiplier);
-                    const uData = getUserData(user.id);
-                    uData.balance += autoWin;
-                    saveEconomy();
-                    const timeEmbed = buildHiLoEmbed(game, `⏰ Hết thời gian! Bot đã tự động chốt rút tiền **+${autoWin.toLocaleString()} xu** cho bạn.`, 0x2ECC71);
-                    await interaction.message.edit({ embeds: [timeEmbed], components: [] }).catch(() => null);
-                }
-            }, 60_000);
+            scheduleHiLoTimeout(game, interaction.message);
 
             return interaction.update({ embeds: [winEmbed], components: buildHiLoControls(game) }).catch(() => null);
         }

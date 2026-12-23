@@ -32,6 +32,11 @@ function getTracker(guildId) {
 let customToggleCheck = null;
 function setToggleCheck(fn) { customToggleCheck = fn; }
 
+// index.js cung cấp bộ định tuyến kênh cảnh báo chung cho từng server.
+// Giữ callback tùy chọn để module Anti-Raid vẫn hoạt động độc lập trong test.
+let alertSender = null;
+function setAlertSender(fn) { alertSender = typeof fn === 'function' ? fn : null; }
+
 function isAntiRaidEnabled(guildId) {
     return Boolean(guildId && (!customToggleCheck || customToggleCheck(guildId)));
 }
@@ -84,8 +89,7 @@ async function quarantineAttacker(guild, executor, reason) {
             : false;
 
         // Gửi thông báo đến Owner máy chủ
-        const owner = await guild.fetchOwner().catch(() => null);
-        if (owner) {
+        if (alertSender) {
             const embed = new EmbedBuilder()
                 .setColor('#FF0033')
                 .setTitle('🚨 [CẢNH BÁO KHẨN CẤP] PHÁT HIỆN TẤN CÔNG MÁY CHỦ')
@@ -96,7 +100,7 @@ async function quarantineAttacker(guild, executor, reason) {
                     { name: '🛡️ Hành động xử lý', value: `Đã gỡ ${removedRoles} role có quyền quản trị. ${timedOut ? 'Đã timeout 24 giờ.' : 'Chưa timeout được; hãy kiểm tra quyền và vị trí role của bot.'}`, inline: false }
                 )
                 .setTimestamp();
-            await owner.send({ embeds: [embed] }).catch(() => null);
+            await Promise.resolve(alertSender(guild, embed)).catch(() => null);
         }
     } catch (e) {
         console.error('❌ [AntiRaid] Lỗi khi xử lý kẻ tấn công:', e?.message || e);
@@ -327,6 +331,7 @@ async function triggerLockdown(guild, enable = true, executorMember = null) {
 
 module.exports = {
     setToggleCheck,
+    setAlertSender,
     initAntiRaid,
     triggerLockdown,
     isAntiRaidEnabled
