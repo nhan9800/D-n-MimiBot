@@ -3948,7 +3948,18 @@ async function searchSoundcloud(query, hints = {}) {
             ignoreConfig: true
         }, { timeout: timeoutMs });
         const entries = Array.isArray(info?.entries) ? info.entries.filter(Boolean) : (info ? [info] : []);
-        const item = chooseSoundcloudResult(entries, query, hints);
+        // Autoplay giữ lại URL đã phát trong phiên. Lọc ngay trước khi chấm
+        // điểm để kết quả đứng đầu đã nghe không làm radio đứng yên ở cùng bài.
+        const excludedUrls = hints.excludeUrls instanceof Set
+            ? hints.excludeUrls
+            : new Set(Array.isArray(hints.excludeUrls) ? hints.excludeUrls : []);
+        const available = excludedUrls.size
+            ? entries.filter(entry => !excludedUrls.has(entry?.webpage_url || entry?.url))
+            : entries;
+        let item = chooseSoundcloudResult(available, query, hints);
+        // Truy vấn nghệ sĩ dùng cho radio có thể không xuất hiện nguyên văn
+        // trong tiêu đề. Khi đó vẫn nhận một kết quả mới thay vì trả null.
+        if (!item && hints.allowAnyResult) item = available.find(entry => entry?.title && (entry.webpage_url || entry.url));
         if (!item || (!item.url && !item.webpage_url)) return null;
         return {
             title: item.title || query,
@@ -4217,8 +4228,44 @@ async function resolveMusicRequest(query, preferredSource = 'spotify') {
 // Ưu tiên: YouTube legacy playback is disabled for search; Spotify/SoundCloud only.
 // Trích ID video (11 ký tự) đã bị loại khỏi autoplay radio.
 
-// Autoplay radio không gọi YouTube nữa. Người dùng chỉ được tìm Spotify/SoundCloud.
-async function findRadioTrack() { return null; }
+// Autoplay radio dùng SoundCloud làm nguồn công khai. Trước đây hàm này chỉ là
+// stub trả về null sau khi bỏ YouTube nên nút "Tự phát" luôn dừng khi hết queue.
+// Lấy một nhóm kết quả SoundCloud và loại URL đã phát để radio có thể đi tiếp
+// mà không lặp lại đúng bài hiện tại.
+async function findRadioTrack(seed, playedUrls = new Set()) {
+    if (!seed || !String(seed.title || '').trim()) return null;
+    const played = playedUrls instanceof Set ? playedUrls : new Set(playedUrls || []);
+    const title = String(seed.title || '').trim();
+    const author = String(seed.author || '').trim();
+    const baseQuery = buildSoundcloudFallbackQuery(title, author) || title;
+    // Những biến thể này giúp radio vẫn tìm được bản khác khi kết quả đầu tiên
+    // đã nằm trong phiên. Mỗi lượt chỉ lấy metadata, không tải audio trước.
+    const queries = [
+        // Tìm theo nghệ sĩ trước để radio có thể chuyển sang bài khác của cùng
+        // người hát, thay vì chỉ lặp lại các bản remix/cover của bài hiện tại.
+        author,
+        baseQuery,
+        `${baseQuery} remix`
+    ].filter((query, index, list) => query && list.indexOf(query) === index);
+
+    for (const query of queries) {
+        const track = await searchSoundcloud(query, {
+            author,
+            duration: seed.duration,
+            searchLimit: 5,
+            // Giữ radio phản hồi nhanh khi SoundCloud không có kết quả. Tối đa
+            // vài truy vấn nối tiếp, mỗi truy vấn có deadline ngắn.
+            timeoutMs: 3500,
+            excludeUrls: played,
+            // Truy vấn theo nghệ sĩ thường không có tên nghệ sĩ trong tiêu đề
+            // bản thu. Cho phép lấy kết quả SoundCloud đầu tiên còn mới trong
+            // trường hợp bộ chấm điểm tên bài không có đủ token trùng.
+            allowAnyResult: query === author && Boolean(author)
+        });
+        if (track?.url && !played.has(track.url)) return track;
+    }
+    return null;
+}
 
 // 🎤 LỜI BÀI HÁT (LYRICS) — dùng lrclib.net (API công khai MIỄN PHÍ, KHÔNG cần API key).
 // ---------------------------------------------------------------------

@@ -183,6 +183,30 @@ test('SoundCloud fallback ưu tiên đúng bản theo tên, nghệ sĩ và thờ
     assert.equal(result.url, 'https://soundcloud.com/a/original');
 });
 
+test('Autoplay radio chọn bài SoundCloud mới của nghệ sĩ và bỏ qua URL đã phát', async () => {
+    const calls = [];
+    const context = vm.createContext({
+        youtubeTimeouts: { metadataMs: 8000 },
+        rankSoundcloudResult,
+        ytDlpExec: async (query) => {
+            calls.push(query);
+            return { entries: [
+                { title: 'Bài cũ', uploader: 'Ca sĩ', webpage_url: 'https://soundcloud.com/a/old' },
+                { title: 'Bài mới', uploader: 'Ca sĩ', webpage_url: 'https://soundcloud.com/a/new', duration: 180 }
+            ] };
+        }
+    });
+    vm.runInContext(region('function normalizeMusicMatchText(', '// YouTube thường đặt'), context);
+    vm.runInContext(region('function buildSoundcloudFallbackQuery', '// 🌐 NGUỒN NHẠC'), context);
+    vm.runInContext(region('async function findRadioTrack', '// 🎤 LỜI BÀI HÁT'), context);
+    const track = await vm.runInContext(
+        'findRadioTrack({ title: "Bài một", author: "Ca sĩ", duration: 180 }, new Set(["https://soundcloud.com/a/old"]))',
+        context
+    );
+    assert.equal(track.url, 'https://soundcloud.com/a/new');
+    assert.equal(calls[0], 'scsearch5:Ca sĩ');
+});
+
 function resolverFixture({ soundcloud } = {}) {
     const calls = [];
     const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg',
