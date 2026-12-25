@@ -27,7 +27,7 @@ function region(begin, end) {
 
 function fixture({ realBuild = false } = {}) {
     const timers = [];
-    const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg',
+    const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg', createMusicSearchCache,
         createMusicPanelWriter, classifyMusicSourceError, AbortController,
         isYoutubeRequest: require('../youtubeRequestPolicy').isYoutubeRequest,
         youtubeRequests: { status: () => null, acquire() {}, observe: () => false },
@@ -80,7 +80,7 @@ function musicQueue(message = null) {
 
 test('Tùy chọn metadata guest tạo argv yt-dlp hợp lệ và chỉ bật cookie khi cần', async () => {
     const calls = [];
-    const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg',
+    const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg', createMusicSearchCache,
         YT_EXTRACTOR_ARGS: 'youtube:player_client=android,ios,mweb',
         youtubePoProvider: { options: extractorArgs => ({ extractorArgs }), snapshot: () => ({ clientRevision: 0 }) },
         rankSoundcloudResult,
@@ -112,12 +112,11 @@ test('Tùy chọn metadata guest tạo argv yt-dlp hợp lệ và chỉ bật co
     assert.ok(calls.every(call => call.options.timeout === 8000), 'Metadata từng nguồn có thời hạn hữu hạn 8 giây');
 });
 
-test('Phát YouTube, SoundCloud và tua bài dùng argv hợp lệ trước khi khởi động audio', async () => {
+test('Phát SoundCloud và tua bài dùng argv hợp lệ trước khi khởi động audio', async () => {
     for (const [url, seekSec] of [
-        ['https://www.youtube.com/watch?v=abcdefghijk', 0],
         ['https://soundcloud.com/artist/track', 0],
-        ['https://www.youtube.com/watch?v=abcdefghijk', 12],
-        ['https://www.youtube.com/watch?v=abcdefghijk', 1800]
+        ['https://soundcloud.com/artist/track', 12],
+        ['https://soundcloud.com/artist/track', 1800]
     ]) {
         const f = fixture();
         const calls = []; const failures = []; const played = [];
@@ -150,18 +149,12 @@ test('Phát YouTube, SoundCloud và tua bài dùng argv hợp lệ trước khi 
         assert.ok(!args.includes('--no-check-certificates'));
         assert.ok(args.includes('--no-playlist'));
         assert.equal(calls[0].flags.socketTimeout, 6, 'Nguồn lỗi phải thoát nhanh, không để phòng thoại im lặng');
-        assert.equal(calls[0].flags.retries, url.includes('youtube.com') ? 0 : 3);
+        assert.equal(calls[0].flags.retries, 3);
         assert.equal(calls[0].flags.fragmentRetries, 3);
         assert.equal(calls[0].flags.forceIpv4, true);
         assert.equal(calls[0].flags.output, '-');
-        if (url.includes('youtube.com')) {
-            assert.equal(calls[0].flags.format, 'bestaudio[ext=webm]/bestaudio[ext=ogg]/bestaudio/best');
-            assert.equal(calls[0].flags.extractorArgs, 'youtube:player_client=android,ios');
-            assert.equal(calls[0].flags.remoteComponents, 'ejs:github');
-        } else {
-            assert.equal(calls[0].flags.format, 'bestaudio/best');
-            assert.equal(calls[0].flags.extractorArgs, undefined);
-        }
+        assert.equal(calls[0].flags.format, 'bestaudio/best');
+        assert.equal(calls[0].flags.extractorArgs, undefined);
         if (seekSec > 120) {
             assert.equal(calls[0].flags.downloadSections, '*1800-inf');
             assert.equal(calls[0].flags.ffmpegLocation, '/mock/ffmpeg');
@@ -190,28 +183,25 @@ test('SoundCloud fallback ưu tiên đúng bản theo tên, nghệ sĩ và thờ
     assert.equal(result.url, 'https://soundcloud.com/a/original');
 });
 
-function resolverFixture({ youtube, soundcloud } = {}) {
+function resolverFixture({ soundcloud } = {}) {
     const calls = [];
     const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg',
         createMusicSearchCache, applySourcePolicy, validateMusicUrl, URL,
         YT_URL_REGEX: /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|music\.youtube\.com)\//i,
         SPOTIFY_URL_REGEX: /^https?:\/\/(open\.)?spotify\.com\//i,
-        searchYoutube: async query => {
-            calls.push(['youtube', query]);
-            return youtube ? youtube(query) : { title: query, url: 'https://www.youtube.com/watch?v=abcdefghijk', source: 'YouTube' };
-        },
+        createYoutubeDisabledError: () => Object.assign(new Error('YouTube đã được tắt'), { code: 'YOUTUBE_DISABLED' }),
+        searchSpotifyToSoundcloud: async () => null,
+        resolveSpotifyTrackToSoundcloud: async () => null,
         searchSoundcloud: async query => {
             calls.push(['soundcloud', query]);
             return soundcloud ? soundcloud(query) : { title: query, url: 'https://soundcloud.com/artist/track', source: 'SoundCloud' };
         },
-        resolveSpotifyQuery: async () => 'Tên bài Spotify',
         resolveDirectUrl: async url => ({ title: 'Bản trực tiếp', url })
     });
     vm.runInContext(region('function normalizeYoutubeUrl(', 'function getCookieFilePath('), context);
     vm.runInContext(region('async function resolveTrackUncached(', '// Trích ID video'), context);
     return { resolve: vm.runInContext('resolveTrack', context), calls };
 }
-
 function directYoutubeResolverFixture({ getMetadata } = {}) {
     const metadata = [], extractions = [], soundcloud = [], timers = [];
     const context = vm.createContext({ youtubeTimeouts: { proxied: false, startMs: 16000, metadataMs: 8000, socketTimeoutSec: 6 }, createLiveEffectSession, spawn() { throw new Error('Không spawn hiệu ứng trong ca phát none'); }, getFfmpegPath: () => 'ffmpeg', createMusicSearchCache, applySourcePolicy, validateMusicUrl, URL,
@@ -234,119 +224,58 @@ function directYoutubeResolverFixture({ getMetadata } = {}) {
     return { resolve: vm.runInContext('resolveTrack', context), metadata, extractions, soundcloud, timers };
 }
 
-test('Link radio người dùng qua searchYoutube/resolveTrack thật giữ video và nguồn, không extract format hoặc gọi SoundCloud', async () => {
-    const url = 'https://www.youtube.com/watch?v=ktHhTtTrUXU&list=RDktHhTtTrUXU&start_radio=1';
-    const canonical = 'https://www.youtube.com/watch?v=ktHhTtTrUXU';
-    const f = directYoutubeResolverFixture({ getMetadata: async () => ({ title: 'Bài đã chọn', author_name: 'Nghệ sĩ Việt',
-        thumbnail_url: 'https://i.ytimg.com/vi/ktHhTtTrUXU/hqdefault.jpg' }) });
-    const track = await f.resolve(url);
-    assert.equal(track.url, canonical);
-    assert.equal(track.title, 'Bài đã chọn');
-    assert.equal(track.author, 'Nghệ sĩ Việt');
-    assert.equal(track.requestedSource, 'youtube');
-    assert.equal(track.allowSourceFallback, false);
-    assert.equal(track.source, 'YouTube');
-    assert.equal(f.metadata.length, 1);
-    assert.equal(f.metadata[0].url, canonical);
-    assert.equal(f.metadata[0].signal.aborted, true);
-    assert.equal(f.extractions.length, 0);
-    assert.equal(f.soundcloud.length, 0);
-    assert.equal((await f.resolve(canonical)).url, canonical);
-    assert.equal(f.metadata.length, 1, 'Link radio và link sạch dùng chung cache video đã chọn');
-    assert.equal(f.timers[0].delay, 3000);
-    assert.equal(f.timers[0].cleared, true);
-});
-
-test('Metadata link YouTube treo vẫn trả track đưa vào queue sau3giây, giữ lựa chọn nguồn và bỏ kết quả muộn', async () => {
-    let complete;
-    const pending = new Promise(resolve => { complete = resolve; });
-    const f = directYoutubeResolverFixture({ getMetadata: () => pending });
-    const resolving = f.resolve('https://www.youtube.com/watch?v=ktHhTtTrUXU&list=RDktHhTtTrUXU&start_radio=1');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.metadata.length, 1);
-    assert.equal(f.timers.length, 1);
-    assert.equal(f.timers[0].delay, 3000);
-    f.timers[0].callback();
-    const track = await resolving;
-    assert.equal(track.title, 'YouTube · ktHhTtTrUXU');
-    assert.equal(track.url, 'https://www.youtube.com/watch?v=ktHhTtTrUXU');
-    assert.equal(track.duration, 0, 'Chưa có duration không được cản trở nhận link');
-    assert.equal(track.requestedSource, 'youtube');
-    assert.equal(track.allowSourceFallback, false);
-    const queued = require('../musicStore').MusicStore.normalizeTrack(track);
-    assert.equal(queued.url, track.url, 'Track fallback vẫn tương thích chuẩn hóa queue/session thật');
-    assert.equal(queued.title, track.title);
-    assert.equal(queued.allowSourceFallback, false);
-    assert.equal(f.metadata[0].signal.aborted, true);
-    assert.equal(f.timers[0].cleared, true);
-    assert.equal(f.extractions.length, 0);
-    assert.equal(f.soundcloud.length, 0);
-    complete({ title: 'Kết quả đến muộn' });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal((await f.resolve(track.url)).title, track.title);
-    assert.equal(f.metadata.length, 1);
-});
-
-test('Resolver thật giữ nguồn YouTube bắt buộc và link YouTube trực tiếp', async () => {
+test('Resolver chặn hoàn toàn tìm kiếm và link YouTube', async () => {
     const f = resolverFixture();
-    for (const track of [await f.resolve('Bài thử'), await f.resolve('yt: Bài thử'), await f.resolve('Bài thử', 'youtube'), await f.resolve('https://youtu.be/abcdefghijk')]) {
-        assert.equal(track.requestedSource, 'youtube');
-        assert.equal(track.allowSourceFallback, false);
-    }
-    assert.equal(f.calls.length, 2, 'Prefix và tùy chọn cùng nguồn chia sẻ cache metadata');
-    assert.ok(f.calls.every(([source]) => source === 'youtube'));
+    await assert.rejects(f.resolve('Nhạc Việt', 'youtube'), /YouTube đã được tắt/);
+    await assert.rejects(f.resolve('yt: Nhạc Việt'), /YouTube đã được tắt/);
+    await assert.rejects(f.resolve('https://youtu.be/abcdefghijk'), /YouTube đã được tắt/);
+    assert.equal(f.calls.length, 0);
 });
 
-test('Resolver thật không gọi SoundCloud khi nguồn/link YouTube rõ ràng bị lỗi', async () => {
-    const f = resolverFixture({ youtube: () => { throw new Error('HTTP Error 403'); } });
-    await assert.rejects(f.resolve('Bài thử', 'youtube'), /403/);
-    await assert.rejects(f.resolve('yt: Bài thử'), /403/);
-    await assert.rejects(f.resolve('https://youtu.be/abcdefghijk'), /403/);
-    await assert.rejects(f.resolve('Bài thử'), /403/);
-    assert.equal(f.calls.length, 4, 'Lỗi không được cache và mặc định không đổi nguồn');
-    assert.ok(f.calls.every(([source]) => source === 'youtube'));
-});
-
-test('Resolver tự động mới tìm SoundCloud dự phòng và giữ chính sách auto', async () => {
-    const f = resolverFixture({ youtube: () => { throw new Error('YouTube tạm lỗi'); } });
-    const track = await f.resolve('Bài thử', 'auto');
+test('Resolver mặc định tìm SoundCloud khi Spotify settings chưa có', async () => {
+    const f = resolverFixture();
+    const track = await f.resolve('Bài thử');
     assert.equal(track.source, 'SoundCloud');
-    assert.equal(track.requestedSource, 'auto');
-    assert.equal(track.allowSourceFallback, true);
-    assert.deepEqual(f.calls, [['youtube', 'Bài thử'], ['soundcloud', 'Bài thử']]);
-    const explicit = await f.resolve('sc: Bài thử');
+    assert.equal(track.requestedSource, 'spotify');
+    assert.equal(track.allowSourceFallback, false);
+    assert.deepEqual(f.calls, [['soundcloud', 'Bài thử']]);
+});
+
+test('Resolver tự động và prefix SoundCloud giữ chính sách nguồn mới', async () => {
+    const f = resolverFixture();
+    const automatic = await f.resolve('Bài thử', 'auto');
+    assert.equal(automatic.source, 'SoundCloud');
+    assert.equal(automatic.requestedSource, 'auto');
+    assert.equal(automatic.allowSourceFallback, true);
+    const explicit = await f.resolve('sc: Bài hát');
     assert.equal(explicit.requestedSource, 'soundcloud');
     assert.equal(explicit.allowSourceFallback, false);
-    assert.equal(f.calls.length, 3, 'Cache tách theo nguồn hiệu lực');
+    assert.deepEqual(f.calls, [['soundcloud', 'Bài thử'], ['soundcloud', 'Bài hát']]);
 });
 
-test('Resolver thật gộp tìm kiếm đang chờ và clone metadata trước khi gán người yêu cầu', async () => {
+test('Resolver cache gộp truy vấn SoundCloud và clone metadata trước khi gán người yêu cầu', async () => {
     let complete;
-    const f = resolverFixture({ youtube: () => new Promise(resolve => { complete = resolve; }) });
+    const pending = new Promise(resolve => { complete = resolve; });
+    const f = resolverFixture({ soundcloud: () => pending });
     const first = f.resolve(' Bài  thử ');
     const second = f.resolve('bài thử');
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.calls.length, 1);
-    complete({ title: 'Bài thử', url: 'https://youtu.be/abcdefghijk', source: 'YouTube' });
+    complete({ title: 'Bài thử', url: 'https://soundcloud.com/artist/track', source: 'SoundCloud' });
     const [a, b] = await Promise.all([first, second]);
     a.requestedBy = 'người A'; a.allowSourceFallback = false;
     assert.equal(b.requestedBy, undefined);
     assert.equal(b.allowSourceFallback, false);
     const third = await f.resolve('Bài thử');
     assert.equal(third.requestedBy, undefined);
-    assert.equal(third.allowSourceFallback, false);
     assert.equal(f.calls.length, 1);
 });
 
-test('Cache resolver phân biệt dấu tiếng Việt và ID video có khác biệt chữ hoa', async () => {
+test('Cache resolver giữ hai truy vấn tiếng Việt khác nhau', async () => {
     const f = resolverFixture();
     await f.resolve('cu'); await f.resolve('cư');
-    const upper = 'https://www.youtube.com/watch?v=abcdefghijA';
-    const lower = 'https://www.youtube.com/watch?v=abcdefghija';
-    await f.resolve(upper); await f.resolve(lower);
-    assert.deepEqual(f.calls.map(([, query]) => query), ['cu', 'cư', upper, lower]);
+    assert.deepEqual(f.calls.map(([, query]) => query), ['cu', 'cư']);
 });
-
 test('Refresh helper định tuyến guild rõ ràng, không đệ quy hoặc cập nhật guild khác', async () => {
     const f = fixture();
     let edits = 0;

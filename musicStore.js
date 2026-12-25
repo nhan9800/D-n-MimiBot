@@ -211,7 +211,7 @@ class MusicStore {
             ...(track.source ? { source: String(track.source).slice(0, 40) } : {}),
             ...(track.allowSourceFallback === false ? { allowSourceFallback: false }
                 : track.requestedSource === 'auto' && track.allowSourceFallback === true ? { allowSourceFallback: true } : {}),
-            ...(['youtube', 'soundcloud', 'auto'].includes(track.requestedSource) ? { requestedSource: track.requestedSource } : {})
+            ...(['spotify', 'soundcloud', 'auto'].includes(track.requestedSource) ? { requestedSource: track.requestedSource } : {})
         };
     }
 

@@ -87,6 +87,7 @@ jobs:
           put blackjackUi.js
           put musicBuffer.js
           put musicSearch.js
+          put spotifySource.js
           put musicEffectTransition.js
           put musicDirectAudio.js
           put musicLiveEffects.js

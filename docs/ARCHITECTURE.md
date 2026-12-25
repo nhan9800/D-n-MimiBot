@@ -27,7 +27,7 @@ Node >=22.12.0 là yêu cầu của `@discordjs/voice` đang khóa ở 0.19.2. N
 
 Đổi hiệu ứng hoặc tua ưu tiên tải section tại mốc đang nghe. Nếu FFmpeg do yt-dlp chạy để tải section lỗi, bot thử một lần tải qua stdout và cắt phần đầu bằng `asetpts → atrim → asetpts` trước bộ lọc hiệu ứng; giữ bài, queue, client và mốc nguồn. Luồng pipe không quay lại section khi tắt hiệu ứng để phục hồi. EOF/lỗi đầu ra của section chờ kết quả nguồn để không bỏ bài trước khi yt-dlp báo nguyên nhân; deadline bắt đầu phát là45giây, chờ kết quả khi luồng đã phát rồi kết thúc là5giây, có guard generation và dọn timer khi đổi bài. Tua sâu qua pipe phải đọc/giải mã phần đầu bài; đây là đường phục hồi hữu hạn, không bảo đảm mọi nguồn nhạc đều phát được.
 
-`musicSources.js` giới hạn URL đầu vào của nhạc theo provider được hỗ trợ: YouTube, Spotify, SoundCloud/snd.sc, Bandcamp, Twitch, Vimeo, Dailymotion, Mixcloud, Audius. Link HTTP nguồn hợp lệ được nâng lên HTTPS; không nhận URL máy nội bộ, cổng riêng, credentials hoặc link file tùy ý. `/play` tôn trọng tùy chọn nguồn; tìm kiếm `auto` dùng YouTube rồi SoundCloud khi cần, hỗ trợ prefix `yt:`/`sc:`.
+`musicSources.js` giới hạn URL đầu vào của nhạc còn Spotify và SoundCloud/snd.sc. Link HTTP nguồn hợp lệ được nâng lên HTTPS; không nhận URL máy nội bộ, cổng riêng, credentials hoặc link file tùy ý. `/play` lấy metadata Spotify rồi ánh xạ sang bản phát SoundCloud. Từ khóa trống cấu hình Spotify vẫn tìm trực tiếp SoundCloud, hỗ trợ prefix `sp:`/`spotify:` và `sc:`. YouTube không còn là nguồn tìm kiếm hoặc link nhạc hợp lệ.
 
 ## Giao diện Discord
 

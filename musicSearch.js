@@ -113,12 +113,12 @@ function chooseSoundcloudResult(entries, query, { author = '', duration = 0 } = 
     return best;
 }
 
-function applySourcePolicy(track, preferredSource = 'youtube', { directYoutube = false } = {}) {
+function applySourcePolicy(track, preferredSource = 'spotify', { directYoutube = false } = {}) {
     if (!track || typeof track !== 'object') return track;
-    const source = String(preferredSource || 'youtube').toLowerCase();
+    const source = String(preferredSource || 'spotify').toLowerCase();
     // Chỉ lựa chọn Tự động rõ ràng mới cho phép đổi bản thu/nhà cung cấp.
-    // Input cũ hoặc không hợp lệ giữ YouTube thay vì âm thầm nới chính sách.
-    const requestedSource = directYoutube ? 'youtube' : ['youtube', 'soundcloud', 'auto'].includes(source) ? source : 'youtube';
+    // YouTube đã bị loại khỏi luồng tìm kiếm, nên giá trị cũ được quy về Spotify.
+    const requestedSource = directYoutube ? 'spotify' : ['spotify', 'soundcloud', 'auto'].includes(source) ? source : 'spotify';
     return { ...cloneResult(track), requestedSource, allowSourceFallback: requestedSource === 'auto' };
 }
 

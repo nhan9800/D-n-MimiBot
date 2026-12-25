@@ -59,22 +59,23 @@ test('Hủy candidate trước packet không làm mất audio cũ; EOF/lỗi fil
     } finally { session.dispose(); input.destroy(); }
 });
 
-test('Playlist YouTube giữ thứ tự, bỏ bài riêng tư/trùng/sai ID, áp giới hạn và chính sách nguồn', async () => {
+test('Playlist YouTube bị loại, playlist SoundCloud giữ giới hạn nguồn', async () => {
     let flags;
-    const result = await resolvePlaylist('https://www.youtube.com/watch?v=abcdefghijk&list=PL1234567890', { extract: async (_url, options) => {
+    assert.equal(playlistSource('https://www.youtube.com/watch?v=abcdefghijk&list=PL1234567890'), null);
+    const result = await resolvePlaylist('https://soundcloud.com/artist/sets/album', { extract: async (_url, options) => {
         flags = options; return { title: 'Bộ nhạc', playlist_count: 75, entries: [
-            { id: 'abcdefghijk', title: 'Bài 1' }, { id: 'abcdefghijk', title: 'Trùng' },
-            { id: 'lmnopqrstuv', availability: 'private' }, { id: '../../evil' }, { id: '12345678901', title: 'Bài 2' }
+            { url: 'https://soundcloud.com/artist/song-1', title: 'Bài 1' }, { url: 'https://soundcloud.com/artist/song-1', title: 'Trùng' },
+            { availability: 'private', url: 'https://soundcloud.com/artist/private' }, { url: 'https://127.0.0.1/evil' },
+            { url: 'https://soundcloud.com/artist/song-2', title: 'Bài 2' }
         ] };
     } });
     assert.equal(flags.playlistItems, '1-50'); assert.equal(flags.flatPlaylist, true);
     assert.equal(flags.noPlaylist, undefined); assert.equal(result.limited, true);
     assert.deepEqual(result.tracks.map(track => track.title), ['Bài 1', 'Bài 2']);
-    assert.ok(result.tracks.every(track => track.allowSourceFallback === false && track.source === 'YouTube'));
+    assert.ok(result.tracks.every(track => track.allowSourceFallback === false && track.source === 'SoundCloud'));
     assert.equal(playlistSource('https://youtube.com.evil/playlist?list=PL1234567890'), null);
     assert.equal(playlistSource('https://127.0.0.1/playlist?list=PL1234567890'), null);
 });
-
 test('Playlist SoundCloud không nhận cookie YouTube, chặn CDN/URL tùy ý và playlist rỗng', async () => {
     let flags;
     const result = await resolvePlaylist('https://soundcloud.com/artist/sets/album', { youtubeOptions: { cookies: 'secret' }, extract: async (_url, options) => {

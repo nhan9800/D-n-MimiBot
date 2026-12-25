@@ -793,3 +793,26 @@ Checkpoint 05/10/2026, Asia/Saigon. Đọc cùng WORKSPACE.md và AGENTS.md khi 
 - Đã push mã tính năng pet, cảnh báo, kênh quản trị, trả lời bot, nhiệm vụ hằng ngày và timeout Hilo lên `main` tại commit `2eee840`; GitHub Actions run `51332324866` đã `success`.
 - VibeHost Mimi Music `9d9f7a18` đang trả `/health/live` `ok=true`, `/health/ready` `ok=true`, `discord=true`, nhưng vẫn chạy commit cũ `d42d7b9`.
 - Đã đăng nhập panel sau xác minh Discord. Nút restart/force stop hiện báo `Không điều khiển được nguồn lúc này`; chưa coi đây là deploy thành công và không để bot offline bằng cách tắt thủ công.
+
+## Kiểm tra lại VibeHost ngày 24/12/2026, 01:00 giờ Việt Nam
+
+- Người dùng yêu cầu thử restart và đối chiếu bản chạy. Khi VibeHost lỗi, người dùng chọn giữ bot online, chỉ thử qua VibeHost. Không dùng lệnh thoát tiến trình hoặc buộc dừng.
+- Đã thử từ console và danh sách hosting của Bot Mimi Music. Yêu cầu restart cuối tới panel-api.vibehost.vn trả HTTP 502. Console mất kết nối và trình quản lý tệp không đọc được thư mục gốc.
+- Lúc 01:00:41, health/live trả HTTP 200, bản 1.4.0 từ Git vẫn là d42d7b9. Health/ready trả HTTP 200, Discord đã kết nối. Thời gian hoạt động tăng từ 1.925.158 lên 1.925.437 giây. Danh mục lệnh chưa có /nhiemvu.
+- GitHub main vẫn là 56d0483, chỉ thêm tài liệu sau 2eee840. Chưa nạp bản mới. Chỉ cập nhật ghi chú cục bộ. Khi VibeHost khôi phục điều khiển, thử restart theo yêu cầu người dùng rồi đối chiếu commit, kết nối Discord và danh mục lệnh.
+- Khi đọc mã phát hiện Hi-Lo tại 2eee840 vẫn cộng cả cược và thưởng khi hết thời gian. Cần xử lý khác biệt so với yêu cầu thu hồi trước khi coi tính năng này đã đúng.
+
+## Đã xác minh bản mới trên VibeHost ngày 24/12/2026 lúc 01:05 giờ Việt Nam
+
+- Bảng Hosting người dùng chỉ định là https://vibehost.vn/dashboard?tab=hosting. Chọn Bot Mimi Music (9d9f7a18) rồi mở Console tại https://vibehost.vn/dashboard/servers/9d9f7a18. Ưu tiên bảng này cho các lần sau. Lỗi 502 trước đó ở console.vibehost.vn.
+- Khi mở đúng bảng, bot đã vừa khởi động. Log xác nhận cập nhật d42d7b9..56d0483 trên main, HEAD và InternalAPI cùng báo 56d0483. Không restart thêm, không dùng lệnh thoát tiến trình. Bản này khớp GitHub main và chỉ khác 2eee840 ở ghi chú.
+- Kiểm tra trực tiếp lúc 01:04:52 và 01:05:01 cho thấy /health/live và /health/ready đều HTTP 200, bản 1.4.0 từ Git 56d0483, Discord đã kết nối. Thời gian hoạt động tăng từ 19 lên 28 giây. Danh mục Discord có 97 lệnh, gồm /nhiemvu với tùy chọn hanh_dong.
+- Chỉ cập nhật ghi chú cục bộ. Chưa thử các tính năng qua Discord trực tiếp. Vấn đề trả tiền Hi-Lo nêu ở mục trước vẫn còn trong bản đã nạp.
+
+## Chuyển nguồn tìm nhạc sang Spotify/SoundCloud — 25/12/2026 (local, chưa push/deploy)
+
+- Đã tắt tìm kiếm và link YouTube trong resolver thực tế. `/play`, `miplay` và help chỉ còn Spotify/SoundCloud. Playlist YouTube không còn được nhận, playlist SoundCloud vẫn tối đa 50 bài.
+- Thêm `spotifySource.js` dùng Spotify Client Credentials (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`) để lấy metadata track và ánh xạ sang bản phát SoundCloud. Khi chưa điền settings, từ khóa vẫn có fallback SoundCloud; link Spotify dùng oEmbed công khai nếu đọc được tiêu đề. Playlist/album Spotify hiện báo chưa hỗ trợ để không giả lập track.
+- Cập nhật `musicSearch.js`, `musicSources.js`, `musicPlaylist.js`, `musicStore.js`, help/error, `.env.example`, `buildInfo.js`, SFTP whitelist và docs. Không đọc/sửa `.env` thật, không thêm credential.
+- Kiểm tra local 25/12: `npm run check` đạt 152 file; `npm test` 780 đạt, 1 bỏ qua do Windows không tạo symlink, 0 lỗi; `git diff --check` đạt. `npm audit --omit=dev` vẫn báo 8 cảnh báo dependency có sẵn (axios, cross-spawn, semver, tar, unzipper, ws); chưa chạy `npm audit fix` vì có thay đổi breaking.
+- Chưa commit, push GitHub hoặc restart/deploy VibeHost. Cần điền Spotify settings sau rồi kiểm thử một bài Spotify thật được ánh xạ sang SoundCloud trước khi công bố production.

@@ -196,11 +196,11 @@ test('Mốc phát phản ánh tốc độ Nightcore/Sped thay vì thời gian ou
 
 test('Session giữ lựa chọn YouTube nhưng không lưu URL CDN/header của bộ chuẩn bị', () => {
     const { MusicStore } = require('../musicStore');
-    const value = MusicStore.normalizeTrack({ title: 'Bài thử', url: 'https://www.youtube.com/watch?v=abcdefghijk',
-        source: 'YouTube', requestedSource: 'youtube', allowSourceFallback: false,
+    const value = MusicStore.normalizeTrack({ title: 'Bài thử', url: 'https://soundcloud.com/artist/track',
+        source: 'SoundCloud', requestedSource: 'spotify', allowSourceFallback: false,
         mediaUrl: 'https://rr1.googlevideo.com/?signature=private', headers: { Cookie: 'private' } });
-    assert.equal(value.allowSourceFallback, false); assert.equal(value.requestedSource, 'youtube');
-    assert.equal(value.source, 'YouTube'); assert.equal(value.mediaUrl, undefined); assert.equal(value.headers, undefined);
+    assert.equal(value.allowSourceFallback, false); assert.equal(value.requestedSource, 'spotify');
+    assert.equal(value.source, 'SoundCloud'); assert.equal(value.mediaUrl, undefined); assert.equal(value.headers, undefined);
     assert.ok(!JSON.stringify(value).includes('private'));
 });
 

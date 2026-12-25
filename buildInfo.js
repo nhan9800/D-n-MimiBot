@@ -17,7 +17,7 @@ const RUNTIME_FILES = ['assets/emojis/sources.json', 'index.js', 'internalApi.js
 RUNTIME_FILES.push('emojiCatalog.js', 'assets/emojis/catalog.json');
 RUNTIME_FILES.push('communitySetupPanels.js');
 RUNTIME_FILES.push('blackjackUi.js', 'musicBuffer.js');
-RUNTIME_FILES.push('musicSearch.js', 'musicEffectTransition.js', 'musicDirectAudio.js');
+RUNTIME_FILES.push('musicSearch.js', 'musicEffectTransition.js', 'musicDirectAudio.js', 'musicPlaylist.js', 'spotifySource.js');
 RUNTIME_FILES.push('youtubePoProvider.js', 'youtubePoProbe.js', 'scripts/setup-youtube-po.js');
 RUNTIME_FILES.push('youtubeCookies.js', 'youtubeCookieVerification.js');
 RUNTIME_FILES.push('musicSourceErrors.js', 'youtubeRequestPolicy.js', 'youtubeNetwork.js', 'tailscaleRelay.js');

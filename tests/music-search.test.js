@@ -99,25 +99,25 @@ test('Đối sánh giữ ưu tiên nghệ sĩ và thời lượng giữa các b�
     assert.equal(chooseSoundcloudResult([wrong, original], 'J97 Lưu Niên', { author: 'J97', duration: 194 }), original);
 });
 
-test('Chính sách nguồn giữ YouTube/link trực tiếp rõ ràng và không sửa track đầu vào', () => {
-    const track = { title: 'Bài thử', url: 'https://youtube.com/watch?v=abcdefghijk' };
+test('Chính sách nguồn chỉ giữ Spotify/SoundCloud và không sửa track đầu vào', () => {
+    const track = { title: 'Bài thử', url: 'https://soundcloud.com/test/song' };
     for (const omitted of [undefined, null, '', 'invalid']) {
-        assert.deepEqual(applySourcePolicy(track, omitted), { ...track, requestedSource: 'youtube', allowSourceFallback: false });
+        assert.deepEqual(applySourcePolicy(track, omitted), { ...track, requestedSource: 'spotify', allowSourceFallback: false });
     }
     assert.deepEqual(applySourcePolicy(track, 'auto'), { ...track, requestedSource: 'auto', allowSourceFallback: true });
-    assert.equal(applySourcePolicy(track, 'youtube').allowSourceFallback, false);
+    assert.equal(applySourcePolicy(track, 'spotify').allowSourceFallback, false);
     assert.equal(applySourcePolicy(track, 'soundcloud').requestedSource, 'soundcloud');
     assert.equal(applySourcePolicy(track, 'soundcloud').allowSourceFallback, false);
-    assert.deepEqual(applySourcePolicy(track, 'auto', { directYoutube: true }), { ...track, requestedSource: 'youtube', allowSourceFallback: false });
+    assert.deepEqual(applySourcePolicy(track, 'auto', { directYoutube: true }), { ...track, requestedSource: 'spotify', allowSourceFallback: false });
     assert.equal(track.requestedSource, undefined);
     assert.equal(applySourcePolicy(null, 'youtube'), null);
 });
 
 test('Chuẩn hóa hàng đợi giữ đồng ý đổi nguồn rõ ràng qua restart/thư viện', () => {
     const { MusicStore } = require('../musicStore');
-    const track = { title: 'Bài thử', url: 'https://youtube.com/watch?v=abcdefghijk' };
+    const track = { title: 'Bài thử', url: 'https://soundcloud.com/test/song' };
     const normal = MusicStore.normalizeTrack(applySourcePolicy(track));
-    assert.equal(normal.requestedSource, 'youtube');
+    assert.equal(normal.requestedSource, 'spotify');
     assert.equal(normal.allowSourceFallback, false);
     const automatic = MusicStore.normalizeTrack(applySourcePolicy(track, 'auto'));
     assert.equal(automatic.requestedSource, 'auto');

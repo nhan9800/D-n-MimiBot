@@ -46,6 +46,7 @@ const { notificationChannel, pruneDepartedGuilds, forgetDepartedGuild, setupSafe
 const { assignable: selfAssignableRole, buildPresetPanel, setupRolePreset, handlePresetSelect } = require('./rolePresets');
 const { purchaseSeeds } = require('./seedPurchase');
 const { createMusicSearchCache, applySourcePolicy, chooseSoundcloudResult: rankSoundcloudResult } = require('./musicSearch');
+const { createSpotifyResolver, parseSpotifyUrl, SPOTIFY_URL_REGEX } = require('./spotifySource');
 const { createYoutubePoProvider } = require('./youtubePoProvider');
 const { installYoutubePo } = require('./scripts/setup-youtube-po');
 const { runYoutubePoProbe, youtubeProbeOptions } = require('./youtubePoProbe');
@@ -4019,97 +4020,19 @@ function getYtCommonOpts(clientArgs = YT_EXTRACTOR_ARGS, { useCookies = false, n
     return opts;
 }
 
-// Số kết quả sẽ lấy khi tìm bằng từ khóa — lấy nhiều hơn 1 để có cái mà "lược bỏ"
-// nếu vài kết quả đầu bị riêng tư / giới hạn độ tuổi / không khả dụng.
-const SEARCH_CANDIDATE_COUNT = 5;
-
-// Kiểm tra 1 video có bị chặn phát (riêng tư / giới hạn độ tuổi / cần đăng nhập / không khả dụng) hay không.
-function isBlockedVideo(info) {
-    if (!info) return true;
-    const availability = String(info.availability || '').toLowerCase();
-    if (['private', 'needs_auth', 'subscriber_only', 'premium_only'].includes(availability)) return true;
-    if (Number(info.age_limit) > 0) return true; // Giới hạn độ tuổi (thường là 18+)
-    return false;
-}
-
-function toTrack(info) {
-    return {
-        title: info.title || 'Không rõ tiêu đề',
-        url: info.webpage_url || info.original_url || `https://www.youtube.com/watch?v=${info.id}`,
-        duration: Number(info.duration) || 0,
-        thumbnail: info.thumbnail || (Array.isArray(info.thumbnails) ? info.thumbnails[info.thumbnails.length - 1]?.url : null) || null,
-        // Nghệ sĩ/kênh + nguồn — hiển thị trong panel "Đang phát" cao cấp (không bắt buộc, có thì đẹp hơn)
-        author: info.uploader || info.channel || info.artist || info.creator || null,
-        source: prettySourceName(info.extractor_key || info.extractor || info.ie_key)
-    };
-}
-
-// Đổi tên extractor kỹ thuật của yt-dlp thành tên nguồn dễ đọc để hiển thị trên panel.
-function prettySourceName(raw) {
-    if (!raw) return 'YouTube';
-    const s = String(raw).toLowerCase();
-    if (s.includes('youtube')) return 'YouTube';
-    if (s.includes('soundcloud')) return 'SoundCloud';
-    if (s.includes('bandcamp')) return 'Bandcamp';
-    if (s.includes('twitch')) return 'Twitch';
-    if (s.includes('vimeo')) return 'Vimeo';
-    if (s.includes('spotify')) return 'Spotify';
-    return raw;
-}
-
-// Tìm bài hát bằng yt-dlp: nếu là link YouTube hợp lệ thì lấy info trực tiếp,
-// ngược lại nhờ yt-dlp tìm kiếm trên YouTube (ytsearchN:) rồi tự động BỎ QUA những
-// kết quả riêng tư / giới hạn độ tuổi / cần đăng nhập, chỉ trả về kết quả đầu tiên phát được.
-// ⏱️ Timeout cho mỗi lệnh yt-dlp lấy metadata: nếu YouTube/host chậm hoặc treo, execa sẽ
-// kill tiến trình và ném lỗi thay vì để "Đang tìm bài hát..." kẹt vô hạn.
+// Số kết quả sẽ lấy khi tìm bằng từ khóa — YouTube search đã bị tắt.
+// Hàm giữ tên chỉ để các module legacy không gọi nhầm nguồn.
 const YT_META_TIMEOUT_MS = youtubeTimeouts.metadataMs;
+async function searchYoutube() { throw createYoutubeDisabledError(); }
 
-async function searchYoutube(query) {
-    const isDirectUrl = YT_URL_REGEX.test(query.trim());
-
-    // Link đã chỉ rõ video: metadata nhẹ không cần extract format/PO lần thứ nhất.
-    // Đường audio phía dưới vẫn kiểm tra quyền truy cập và nguồn YouTube đã chọn.
-    if (isDirectUrl) {
-        const cleanUrl = normalizeYoutubeUrl(query.trim()); // Bỏ ?si=, &list=... để yt-dlp không hiểu nhầm
-        return resolveYoutubeDirectTrack({ url: cleanUrl,
-            acquireRequest: youtubeRequests.acquire,
-            onRateLimit: retryAfter => youtubeRequests.observe('HTTP Error 429', retryAfter)
-        });
-    }
-
-    // 🚀 TÌM BẰNG TỪ KHÓA — TỐI ƯU TỐC ĐỘ:
-    // BƯỚC 1: tìm NHANH bằng flatPlaylist — chỉ đọc trang kết quả tìm kiếm để lấy id/tên/thời lượng,
-    // KHÔNG trích xuất đầy đủ (format/URL) cho từng video. Đây là điểm khác biệt lớn: lệnh cũ
-    // ytsearch5 + dumpSingleJson phải extract ĐẦY ĐỦ cả 5 video (mỗi video gọi API android/ios/web
-    // lấy mọi định dạng) -> cực chậm, gây kẹt "Đang tìm bài hát...".
-    const flat = await extractMusicMetadata(`ytsearch${SEARCH_CANDIDATE_COUNT}:${query}`, {
-        dumpSingleJson: true,
-        flatPlaylist: true,   // chỉ lấy metadata nhẹ, không trích format từng video
-        skipDownload: true,
-        ignoreErrors: true,
-        ...getYtCommonOpts()
-    }, { timeout: YT_META_TIMEOUT_MS });
-
-    const flatEntries = (flat?.entries || []).filter(Boolean);
-    if (flatEntries.length === 0) return null;
-
-    // BƯỚC 2: chuyển đổi trực tiếp metadata từ flatPlaylist sang track để PHÁT NGAY LẬP TỨC
-    // (Bỏ qua khâu gọi yt-dlp lần 2 để parse format từng video -> tiết kiệm 3-5 giây mỗi bài)
-    for (const entry of flatEntries) {
-        const vid = entry.id || entry.url;
-        if (!vid) continue;
-        return toTrack(entry);
-    }
-
-    return null; // Không còn kết quả nào phát được
-}
-
+// 🌐 NGUỒN NHẠC — Spotify + SoundCloud.
+// Spotify chỉ cung cấp metadata qua Web API. Bản phát được ánh xạ sang SoundCloud
+// để dùng cùng đường âm thanh yt-dlp hiện có, không giả vờ phát stream Spotify.
 // =====================================================================
-// 🌐 NGUỒN NHẠC — YouTube, SoundCloud và các nhà cung cấp trong musicSources.js.
-// Spotify dùng oEmbed công khai để tìm bản phát trên YouTube.
-// =====================================================================
-
-const SPOTIFY_URL_REGEX = /^https?:\/\/(open\.)?spotify\.com\//i;
+const spotifyResolver = createSpotifyResolver({
+    clientId: process.env.SPOTIFY_CLIENT_ID,
+    clientSecret: process.env.SPOTIFY_CLIENT_SECRET
+});
 
 // GET 1 URL và parse JSON (dùng cho Spotify oEmbed). Trả null nếu lỗi. KHÔNG gửi token/dữ liệu nhạy cảm.
 function httpGetJson(fullUrl) {
@@ -4138,12 +4061,69 @@ function httpGetJson(fullUrl) {
 async function resolveSpotifyQuery(spotifyUrl) {
     const clean = spotifyUrl.split('?')[0]; // bỏ tham số theo dõi
     const data = await httpGetJson(`https://open.spotify.com/oembed?url=${encodeURIComponent(clean)}`);
-    // oEmbed trả { title } — với track thường là "Tên bài", đủ để tìm trên YouTube.
+    // oEmbed trả { title } — với track thường là "Tên bài", dùng để tìm bản SoundCloud.
     if (data && data.title) return String(data.title).trim();
     return null;
 }
 
-// Phát 1 URL nguồn khác YouTube trực tiếp qua yt-dlp (SoundCloud/Bandcamp/Twitch/Vimeo/link tĩnh...).
+function createYoutubeDisabledError() {
+    const error = new Error('Tìm nhạc YouTube đã được tắt. Hãy dùng Spotify hoặc SoundCloud.');
+    error.code = 'YOUTUBE_DISABLED';
+    return error;
+}
+
+function spotifyTrackToSoundcloudQuery(metadata) {
+    return metadata?.playableQuery || [metadata?.author, metadata?.title].filter(Boolean).join(' ');
+}
+
+function attachSpotifyMetadata(track, metadata, fallbackUrl) {
+    if (!track || !metadata) return track;
+    track.sourceNote = `Spotify → SoundCloud: ${metadata.title}${metadata.author ? ` — ${metadata.author}` : ''}`;
+    track.spotifyUrl = metadata.url || fallbackUrl || null;
+    track.spotifyId = metadata.spotifyId || null;
+    return track;
+}
+
+async function resolveSpotifyTrackToSoundcloud(url) {
+    const parsed = parseSpotifyUrl(url);
+    if (!parsed) throw new Error('Link Spotify không hợp lệ.');
+    if (parsed.type !== 'track') {
+        const error = new Error('Hiện chỉ hỗ trợ link bài hát Spotify. Playlist/album Spotify sẽ được bổ sung sau khi cấu hình Spotify API.');
+        error.code = 'SPOTIFY_COLLECTION_UNSUPPORTED';
+        throw error;
+    }
+    let metadata = null;
+    if (spotifyResolver.isConfigured()) metadata = await spotifyResolver.getTrack(parsed.url);
+    // Giữ đường tương thích cho giai đoạn người dùng chưa điền Client ID/Secret.
+    // oEmbed chỉ lấy tiêu đề, sau đó vẫn phải tìm bản phát trên SoundCloud.
+    if (!metadata) {
+        const term = await resolveSpotifyQuery(parsed.url);
+        if (term) metadata = { title: term, author: null, duration: 0, playableQuery: term, url: parsed.url };
+    }
+    if (!metadata) {
+        const error = new Error('Chưa đọc được bài Spotify. Hãy điền SPOTIFY_CLIENT_ID và SPOTIFY_CLIENT_SECRET rồi thử lại.');
+        error.code = 'SPOTIFY_NOT_CONFIGURED';
+        throw error;
+    }
+    const track = await searchSoundcloud(spotifyTrackToSoundcloudQuery(metadata), {
+        author: metadata.author || '', duration: metadata.duration || 0
+    });
+    return attachSpotifyMetadata(track, metadata, parsed.url);
+}
+
+async function searchSpotifyToSoundcloud(query) {
+    if (!spotifyResolver.isConfigured()) return null;
+    const results = await spotifyResolver.search(query, 5);
+    for (const metadata of results) {
+        const track = await searchSoundcloud(spotifyTrackToSoundcloudQuery(metadata), {
+            author: metadata.author || '', duration: metadata.duration || 0
+        });
+        if (track) return attachSpotifyMetadata(track, metadata);
+    }
+    return null;
+}
+
+// Phát 1 URL SoundCloud trực tiếp qua yt-dlp.
 async function resolveDirectUrl(url) {
     const info = await extractMusicMetadata(validateMusicUrl(url), {
         dumpSingleJson: true,
@@ -4161,124 +4141,68 @@ async function resolveDirectUrl(url) {
         duration: Number(item.duration) || 0,
         thumbnail: item.thumbnail || (Array.isArray(item.thumbnails) ? item.thumbnails[item.thumbnails.length - 1]?.url : null) || null,
         author: item.uploader || item.channel || item.artist || item.creator || null,
-        source: String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('soundcloud')
-            ? 'SoundCloud'
-            : String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('bandcamp')
-                ? 'Bandcamp'
-                : String(item.extractor_key || item.extractor || item.ie_key || '').toLowerCase().includes('twitch')
-                    ? 'Twitch'
-                    : 'Nguồn ngoài YouTube'
+        source: 'SoundCloud'
     };
 }
 
-// 🎯 Bộ giải mã nguồn TỔNG QUÁT: nhận query (từ khóa hoặc URL bất kỳ) -> trả 1 track phát được.
-// Ưu tiên: YouTube (logic cũ, chống 403) -> Spotify (oEmbed -> tìm YouTube) -> nguồn yt-dlp khác -> tìm YouTube.
-async function resolveTrackUncached(query, preferredSource = 'youtube') {
+// 🎯 Bộ giải mã nguồn: Spotify metadata/SoundCloud audio, hoặc SoundCloud trực tiếp.
+async function resolveTrackUncached(query, preferredSource = 'spotify') {
     let q = String(query || '').trim();
     if (!q) return null;
+    if (String(preferredSource || '').toLowerCase() === 'youtube') throw createYoutubeDisabledError();
     if (/^sc:\s*/i.test(q)) { q = q.replace(/^sc:\s*/i, ''); preferredSource = 'soundcloud'; }
-    if (/^yt:\s*/i.test(q)) { q = q.replace(/^yt:\s*/i, ''); preferredSource = 'youtube'; }
+    if (/^(?:sp|spotify):\s*/i.test(q)) { q = q.replace(/^(?:sp|spotify):\s*/i, ''); preferredSource = 'spotify'; }
+    if (/^yt:\s*/i.test(q) || YT_URL_REGEX.test(q)) throw createYoutubeDisabledError();
     if (!q) return null;
     if (/^https?:\/\//i.test(q)) q = validateMusicUrl(q);
-    if (YT_URL_REGEX.test(q)) return searchYoutube(q);
     if (SPOTIFY_URL_REGEX.test(q)) {
-        const term = await resolveSpotifyQuery(q);
-        if (!term) throw new Error('Không đọc được thông tin bài hát từ link Spotify này.');
-        const track = await searchYoutube(term);
-        if (track) track.sourceNote = `Spotify → YouTube: ${term}`;
-        return track;
+        return resolveSpotifyTrackToSoundcloud(q);
     }
     if (/^https?:\/\//i.test(q)) return resolveDirectUrl(q);
     if (preferredSource === 'soundcloud') return searchSoundcloud(q);
-    if (preferredSource !== 'auto') return searchYoutube(q);
-    try {
-        const track = await searchYoutube(q);
-        if (track) return track;
-    } catch { /* Thử nguồn dự phòng cho chế độ tự động. */ }
+    if (preferredSource === 'spotify' || preferredSource === 'auto') {
+        try {
+            const track = await searchSpotifyToSoundcloud(q);
+            if (track) return track;
+        } catch (error) {
+            if (preferredSource === 'spotify' && error?.code === 'SPOTIFY_AUTH_FAILED') throw error;
+        }
+    }
     return searchSoundcloud(q);
 }
 
 // Chỉ giữ metadata trong RAM; không cache URL audio có chữ ký hoặc ghi dữ liệu host.
 const musicSearchCache = createMusicSearchCache();
-async function resolveTrack(query, preferredSource = 'youtube') {
+async function resolveTrack(query, preferredSource = 'spotify') {
     let q = String(query || '').trim();
+    if (String(preferredSource || '').toLowerCase() === 'youtube') throw createYoutubeDisabledError();
     if (/^sc:\s*/i.test(q)) { q = q.replace(/^sc:\s*/i, ''); preferredSource = 'soundcloud'; }
-    if (/^yt:\s*/i.test(q)) { q = q.replace(/^yt:\s*/i, ''); preferredSource = 'youtube'; }
+    if (/^(?:sp|spotify):\s*/i.test(q)) { q = q.replace(/^(?:sp|spotify):\s*/i, ''); preferredSource = 'spotify'; }
+    if (/^yt:\s*/i.test(q) || YT_URL_REGEX.test(q)) throw createYoutubeDisabledError();
     if (!q) return null;
     const queryKey = /^https?:\/\//i.test(q)
-        ? (YT_URL_REGEX.test(q) ? normalizeYoutubeUrl(q) : new URL(q).href)
+        ? new URL(q).href
         : q.normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
     const cacheKey = `${preferredSource}:${queryKey}`;
     return musicSearchCache.resolve(cacheKey, async () => applySourcePolicy(
-        await resolveTrackUncached(q, preferredSource), preferredSource, { directYoutube: YT_URL_REGEX.test(q) }
+        await resolveTrackUncached(q, preferredSource), preferredSource
     ));
 }
 
 // Nhận playlist tường minh từ URL, giữ hành vi tìm bài đơn bằng tên.
-async function resolveMusicRequest(query, preferredSource = 'youtube') {
+async function resolveMusicRequest(query, preferredSource = 'spotify') {
     const playlist = await resolvePlaylist(query, { extract: extractMusicMetadata, youtubeOptions: getYtCommonOpts(), preferredSource });
     if (playlist) return playlist;
     const track = await resolveTrack(query, preferredSource);
     return track ? { tracks: [track], title: track.title, limited: false } : null;
 }
 
-// Trích ID video (11 ký tự) từ 1 URL YouTube; null nếu không phải link YouTube nhận dạng được.
-function extractYoutubeId(rawUrl) {
-    const input = String(rawUrl || '').trim();
-    try {
-        const u = new URL(input);
-        const host = u.hostname.replace(/^www\.|^m\./i, '').toLowerCase();
-        let id = null;
-        if (host === 'youtu.be') id = u.pathname.split('/').filter(Boolean)[0] || null;
-        else if (host === 'youtube.com' || host === 'music.youtube.com') {
-            if (u.pathname === '/watch') id = u.searchParams.get('v');
-            else if (u.pathname.startsWith('/shorts/') || u.pathname.startsWith('/embed/') || u.pathname.startsWith('/live/')) {
-                id = u.pathname.split('/').filter(Boolean)[1] || null;
-            }
-        }
-        return (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) ? id : null;
-    } catch { return null; }
-}
+// Ưu tiên: YouTube legacy playback is disabled for search; Spotify/SoundCloud only.
+// Trích ID video (11 ký tự) đã bị loại khỏi autoplay radio.
 
-// 📻 AUTOPLAY RADIO: dựa trên bài vừa phát, lấy danh sách "YouTube Mix" (playlist RD<id>)
-// rồi chọn bài ĐẦU TIÊN chưa từng phát trong phiên. Trả về track hoặc null nếu không tìm được.
-// `playedUrls` là Set các url đã phát để tránh lặp lại vòng tròn.
-async function findRadioTrack(seedTrack, playedUrls) {
-    if (!seedTrack) return null;
-    const seedId = extractYoutubeId(seedTrack.url);
-    if (!seedId) return null; // Chỉ hỗ trợ radio cho nguồn YouTube (nguồn khác bỏ qua an toàn)
-    const mixUrl = `https://www.youtube.com/watch?v=${seedId}&list=RD${seedId}`;
-    let raw;
-    try {
-        raw = await extractMusicMetadata(mixUrl, {
-            dumpSingleJson: true,
-            flatPlaylist: true,   // chỉ lấy metadata nhẹ (id/title), không trích stream từng bài
-            skipDownload: true,
-            playlistItems: '1-25',
-            ignoreErrors: true,
-            ...getYtCommonOpts()
-        }, { timeout: YT_META_TIMEOUT_MS });
-    } catch { return null; }
-    const entries = raw?.entries ? raw.entries : [];
-    for (const e of entries) {
-        const vid = e?.id;
-        if (!vid || !/^[a-zA-Z0-9_-]{11}$/.test(vid)) continue;
-        if (vid === seedId) continue; // bỏ chính bài gốc
-        const url = `https://www.youtube.com/watch?v=${vid}`;
-        if (playedUrls && playedUrls.has(url)) continue; // đã phát rồi -> bỏ để không lặp
-        return {
-            title: e.title || 'Không rõ tiêu đề',
-            url,
-            duration: Number(e.duration) || 0,
-            thumbnail: (Array.isArray(e.thumbnails) ? e.thumbnails[e.thumbnails.length - 1]?.url : null) || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-            author: e.uploader || e.channel || null, // hiển thị nghệ sĩ/kênh trên panel
-            source: 'YouTube'                          // radio chỉ lấy từ YouTube Mix
-        };
-    }
-    return null;
-}
+// Autoplay radio không gọi YouTube nữa. Người dùng chỉ được tìm Spotify/SoundCloud.
+async function findRadioTrack() { return null; }
 
-// =====================================================================
 // 🎤 LỜI BÀI HÁT (LYRICS) — dùng lrclib.net (API công khai MIỄN PHÍ, KHÔNG cần API key).
 // ---------------------------------------------------------------------
 // lrclib trả cả synced (LRC có timestamp) và plainLyrics. Ta ưu tiên plainLyrics để hiển thị.
@@ -7804,12 +7728,12 @@ client.once('clientReady', async () => {
 
         new SlashCommandBuilder()
             .setName('play')
-            .setDescription('Phát nhạc từ YouTube, Spotify, SoundCloud — tìm theo tên hoặc dán link')
-            .addStringOption(o => o.setName('từ_khóa').setDescription('Tên bài, link bài hát hoặc playlist YouTube/SoundCloud (tối đa 50 bài)').setRequired(true))
-            .addStringOption(o => o.setName('nguồn').setDescription('Nguồn tìm kiếm (mặc định: Tự động — YouTube, bị chặn thì SoundCloud)').setRequired(false)
+            .setDescription('Phát nhạc từ Spotify hoặc SoundCloud — tìm theo tên hoặc dán link')
+            .addStringOption(o => o.setName('từ_khóa').setDescription('Tên bài, link bài hát Spotify hoặc SoundCloud (tối đa 50 bài)').setRequired(true))
+            .addStringOption(o => o.setName('nguồn').setDescription('Nguồn tìm kiếm (mặc định: Spotify rồi SoundCloud)').setRequired(false)
                 .addChoices(
-                    { name: '✨ Tự động (YouTube & SoundCloud)', value: 'auto' },
-                    { name: '🔴 YouTube', value: 'youtube' },
+                    { name: '✨ Tự động (Spotify & SoundCloud)', value: 'auto' },
+                    { name: '🟢 Spotify', value: 'spotify' },
                     { name: '🟠 SoundCloud', value: 'soundcloud' }
                 )),
         new SlashCommandBuilder()
@@ -9513,7 +9437,7 @@ if (command === 'mibanminigame' || command === 'mibanmg') {
                 new StringSelectMenuOptionBuilder().setLabel('Phòng Thoại Tự Động (Voice Room)').setDescription('Hệ thống tạo phòng thoại riêng tư tự động').setValue('help_voiceroom').setEmoji('🔊'),
                 new StringSelectMenuOptionBuilder().setLabel('Hệ Thống Kinh Tế & Nông Trại').setDescription('Farm, Gieo hạt, Tưới cây, Mua đất, Siêu thị, Daily...').setValue('help_economy').setEmoji('💰'),
                 new StringSelectMenuOptionBuilder().setLabel('Trò Chơi Giải Trí & Casino').setDescription('Coin Flip, Tài Xỉu, Bầu Cua, Slot, Blackjack...').setValue('help_game').setEmoji('🎰'),
-                new StringSelectMenuOptionBuilder().setLabel('Hệ Thống Nghe Nhạc').setDescription('Phát nhạc từ YouTube, Spotify, Soundcloud...').setValue('help_music').setEmoji('🎵'),
+                new StringSelectMenuOptionBuilder().setLabel('Hệ Thống Nghe Nhạc').setDescription('Phát nhạc từ Spotify và SoundCloud').setValue('help_music').setEmoji('🎵'),
                 new StringSelectMenuOptionBuilder().setLabel('Ủng Hộ Bot').setDescription('Thông tin donate & mã QR chuyển khoản duy trì bot').setValue('help_donate').setEmoji('☕'),
                 new StringSelectMenuOptionBuilder().setLabel('Lời Chào Thành Viên Mới').setDescription('Tùy chỉnh lời chào cho thành viên mới').setValue('help_welcome').setEmoji('👋'),
                 new StringSelectMenuOptionBuilder().setLabel('Ticket Hỗ Trợ').setDescription('Mở, tiếp nhận và lưu trữ ticket').setValue('help_ticket').setEmoji('🎫'),
@@ -11144,7 +11068,7 @@ async function saveUserBackground(uId, url) {
         return message.channel.send({ content: announceText });
     }
 
-    // 8. Lệnh phát nhạc bằng prefix: miplay hoặc mipl [tên bài hát / link YouTube]
+    // 8. Lệnh phát nhạc bằng prefix: miplay hoặc mipl [tên bài hát / link Spotify/SoundCloud]
     if (command === 'midj') {
         // Chỉ admin / quản lý server được cấu hình
         if (!message.member.permissions.has(PermissionFlagsBits.ManageGuild) && !message.member.permissions.has(PermissionFlagsBits.Administrator)) {
@@ -11439,7 +11363,7 @@ async function saveUserBackground(uId, url) {
         const query = message.content.slice(args[0].length).trim();
         if (!query) {
             return message.reply({
-                content: `❌ Vui lòng nhập tên bài hát hoặc link YouTube/SoundCloud!\nCú pháp: \`${command} [tên bài hát / link]\`\n💡 Dùng tiền tố \`sc:\` để tìm thẳng trên SoundCloud.`,
+                content: `❌ Vui lòng nhập tên bài hát hoặc link Spotify/SoundCloud!\nCú pháp: \`${command} [tên bài hát / link]\`\n💡 Dùng tiền tố \`sc:\` để tìm thẳng trên SoundCloud.`,
                 allowedMentions: { repliedUser: false }
             });
         }
@@ -11449,7 +11373,7 @@ async function saveUserBackground(uId, url) {
         let track, request;
         try {
             request = await resolveMusicRequest(query, 'auto');
-            track = request?.tracks[0]; // hỗ trợ YouTube, Spotify, SoundCloud, Bandcamp, Twitch, Vimeo, link...
+            track = request?.tracks[0]; // Spotify metadata được ánh xạ sang bản phát SoundCloud
         } catch (err) {
             const safe = classifyMusicSourceError(err);
             console.error('❌ [Music] Lỗi tìm kiếm (prefix):', safe.code);
@@ -11457,8 +11381,8 @@ async function saveUserBackground(uId, url) {
                 ? buildMusicNoticePayload('Nguồn nhạc tạm bận', safe.message, 0xF1C40F)
                 : err.code === 'RESTRICTED_VIDEO'
                 ? buildMusicNoticePayload('Video bị giới hạn', 'Video này đang **riêng tư** hoặc **bị giới hạn độ tuổi**, bot không thể phát. Vui lòng thử link/từ khóa khác.', 0xF1C40F)
-                : err.code === 'SPOTIFY_RESOLVE_FAILED'
-                ? buildMusicNoticePayload('Không đọc được link Spotify', 'Không lấy được thông tin bài hát từ link Spotify này. Hãy thử dán tên bài hoặc link YouTube.', 0xF1C40F)
+                : ['SPOTIFY_RESOLVE_FAILED', 'SPOTIFY_NOT_CONFIGURED', 'SPOTIFY_COLLECTION_UNSUPPORTED'].includes(err.code)
+                ? buildMusicNoticePayload('Không đọc được link Spotify', 'Không lấy được thông tin bài hát từ link Spotify này. Hãy kiểm tra Spotify settings hoặc thử link SoundCloud.', 0xF1C40F)
                 : buildMusicNoticePayload('Không tìm được bài hát', 'Link có thể **bị lỗi, riêng tư hoặc bị chặn độ tuổi**. Hãy thử link hoặc từ khóa khác.', 0xE74C3C);
             if (statusMsg) statusMsg.edit(payload).catch(() => null);
             return;
@@ -14693,12 +14617,12 @@ if (commandName === 'setup') {
             }
 
             const query = options.getString('từ_khóa');
-            // Mặc định Tự động: thử YouTube trước, YouTube chặn/lỗi thì phát cùng bài từ SoundCloud.
+            // Mặc định Tự động: thử Spotify metadata trước, sau đó tìm bản phát SoundCloud.
             const source = options.getString('nguồn') || 'auto';
             let track, request;
             try {
                 request = await resolveMusicRequest(query, source);
-                track = request?.tracks[0]; // YouTube, Spotify, SoundCloud, Bandcamp, Twitch, Vimeo, link...
+                track = request?.tracks[0]; // Spotify metadata được ánh xạ sang bản phát SoundCloud
             } catch (err) {
                 const safe = classifyMusicSourceError(err);
                 console.error('❌ [Music] Lỗi tìm kiếm:', safe.code);
@@ -14706,8 +14630,8 @@ if (commandName === 'setup') {
                     ? safe.message
                     : err.code === 'RESTRICTED_VIDEO'
                     ? '🔞 Video này đang **riêng tư** hoặc **bị giới hạn độ tuổi**, bot không thể phát. Vui lòng thử link/từ khóa khác.'
-                    : err.code === 'SPOTIFY_RESOLVE_FAILED'
-                    ? '❌ Không lấy được thông tin bài hát từ link Spotify này. Hãy thử dán tên bài hoặc link YouTube.'
+                    : ['SPOTIFY_RESOLVE_FAILED', 'SPOTIFY_NOT_CONFIGURED', 'SPOTIFY_COLLECTION_UNSUPPORTED'].includes(err.code)
+                    ? '❌ Không lấy được thông tin bài hát từ link Spotify này. Hãy kiểm tra Spotify settings hoặc thử link SoundCloud.'
                     : '❌ Không thể tìm bài hát này (link có thể bị lỗi, riêng tư hoặc bị chặn độ tuổi).';
                 return interaction.editReply({ content: msg });
             }
@@ -15367,10 +15291,10 @@ if (commandName === 'changelog') {
             help_music: {
                 emoji: '🎵', title: 'Nghe Nhạc',
                 color: '#1DB954',
-                desc: 'Tìm và phát nhạc trực tiếp từ **YouTube, SoundCloud, Spotify, Bandcamp, Twitch, Vimeo**... trong kênh thoại. Panel **Đang phát** hiển thị thanh tiến trình trực tiếp và toàn bộ điều khiển bằng **nút bấm**.',
+                desc: 'Tìm metadata Spotify và phát bản âm thanh tương ứng từ **Spotify hoặc SoundCloud** trong kênh thoại. Panel **Đang phát** hiển thị thanh tiến trình trực tiếp và toàn bộ điều khiển bằng **nút bấm**.',
                 fields: [
                     { name: '🔊 Vào & Rời Kênh — `/join` · `/leave` · `mijoin` · `mileave`', value: '`/join` — Mời bot vào kênh thoại của bạn trước.\n`/leave` — Ngắt kết nối và cho bot rời khỏi kênh thoại.' },
-                    { name: '▶️ Phát nhạc — `/play [từ_khóa]` · `miplay` / `mipl`', value: 'Vào **kênh thoại** trước, rồi nhập tên bài hoặc dán link bài/playlist **YouTube, SoundCloud**. Playlist thêm tối đa **50 bài/lượt**, hàng đợi tối đa **200 bài**.\nTên bài mặc định tìm và giữ nguồn **YouTube**. Dùng `sc: tên bài` để chọn SoundCloud; `/play` với `nguồn: Tự động` mới cho phép chuyển nguồn dự phòng.' },
+                    { name: '▶️ Phát nhạc — `/play [từ_khóa]` · `miplay` / `mipl`', value: 'Vào **kênh thoại** trước, rồi nhập tên bài hoặc dán link bài **Spotify, SoundCloud**. Playlist SoundCloud thêm tối đa **50 bài/lượt**, hàng đợi tối đa **200 bài**.\nTên bài mặc định lấy metadata Spotify rồi tìm bản phát SoundCloud. Dùng `sc: tên bài` để tìm thẳng trên SoundCloud.' },
                     { name: '🎛️ Hàng nút điều khiển (4 hàng dưới panel Đang phát)', value: '**Hàng 1:** ▶️/⏸️ Tạm dừng·Tiếp tục • ⏭️ Bỏ qua • ⏹️ Dừng & Thoát • 🔁 Lặp (Tắt→Bài→Hàng đợi)\n**Hàng 2:** 🔉/🔊 Giảm·Tăng âm • 📋 Hàng đợi • 💖 Yêu thích bài đang nghe\n**Hàng 3:** 📻 Autoplay • ♾️ 24/7 • 🎛️ Hiệu ứng • 🎤 Lời bài hát\n**Hàng 4:** ⏪ −10s • ⏩ +10s • 🔄 Phát lại từ đầu • 🔀 Xáo trộn • 🗑️ Xoá hàng đợi' },
                     { name: '🎚️ Hiệu ứng âm thanh — nút 🎛️ · `mifx` / `mihieuung`', value: 'Áp **live** ngay tại vị trí đang nghe (không cắt nhạc): Bassboost, Nightcore, Chill Lofi, Vaporwave, 8D, Soft/Warm, Tremolo, Sped 1.5x, hoặc **Tắt** để về gốc.' },
                     { name: '📻 Autoplay & ♾️ 24/7', value: '**Autoplay** (nút 📻 · `miradio`): hết hàng đợi bot tự phát bài liên quan.\n**24/7** (nút ♾️ · `mistay`): bot ở lại kênh kể cả khi hết bài / không còn ai nghe.' },

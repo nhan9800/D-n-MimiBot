@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { validateMusicUrl } = require('../musicSources');
 
-test('YouTube mặc định loại embedded để tránh nhánh 403 đang bị rollout', () => {
+test('YouTube client legacy vẫn loại embedded trong module playback', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
     const block = source.match(/const YT_DOWNLOAD_CLIENT_FALLBACKS = \[([\s\S]*?)\];/);
     assert.ok(block, 'Có danh sách client tải YouTube');
@@ -57,11 +57,12 @@ test('Link nhạc được kiểm tra theo hostname thực, không theo chuỗi 
         'https://youtube.com@127.0.0.1/a', 'https://youtube.com:8443/watch', 'file:///a.mp3', 'https://unknown.example/a.mp3']) {
         assert.throws(() => validateMusicUrl(url), url);
     }
-    assert.equal(validateMusicUrl('http://youtu.be/abcdefghijk'), 'https://youtu.be/abcdefghijk');
-    assert.equal(validateMusicUrl('https://artist.bandcamp.com/track/song'), 'https://artist.bandcamp.com/track/song');
+    assert.throws(() => validateMusicUrl('http://youtu.be/abcdefghijk'), /YouTube đã được tắt/);
+    assert.equal(validateMusicUrl('http://open.spotify.com/track/1234567890'), 'https://open.spotify.com/track/1234567890');
+    assert.equal(validateMusicUrl('https://soundcloud.com/artist/track'), 'https://soundcloud.com/artist/track');
 });
 
-test('Nguồn SoundCloud được chọn và chế độ tự động có fallback', async () => {
+test('Nguồn SoundCloud được chọn và tự động không gọi YouTube', async () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
     const body = source.match(/async function resolveTrackUncached\([^]*?\n\}/)[0];
     const calls = [];
@@ -69,7 +70,7 @@ test('Nguồn SoundCloud được chọn và chế độ tự động có fallba
         validateMusicUrl,
         YT_URL_REGEX: /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|music\.youtube\.com)\//i,
         SPOTIFY_URL_REGEX: /^https?:\/\/open\.spotify\.com\//i,
-        searchYoutube: async query => { calls.push(['youtube', query]); return null; },
+        createYoutubeDisabledError: () => Object.assign(new Error('YouTube đã được tắt'), { code: 'YOUTUBE_DISABLED' }),
         searchSoundcloud: async query => { calls.push(['soundcloud', query]); return { title: query }; },
         resolveSpotifyQuery: async () => 'Tên bài Spotify',
         resolveDirectUrl: async url => ({ url })
@@ -78,9 +79,8 @@ test('Nguồn SoundCloud được chọn và chế độ tự động có fallba
     assert.deepEqual(calls.pop(), ['soundcloud', 'Nhạc Việt']);
     assert.equal((await resolveTrack('sc: Bài hát')).title, 'Bài hát');
     assert.deepEqual(calls.pop(), ['soundcloud', 'Bài hát']);
-    await resolveTrack('Nhạc Việt', 'youtube');
-    assert.deepEqual(calls.pop(), ['youtube', 'Nhạc Việt']);
     await resolveTrack('Nhạc Việt', 'auto');
-    assert.deepEqual(calls.splice(-2), [['youtube', 'Nhạc Việt'], ['soundcloud', 'Nhạc Việt']]);
+    assert.deepEqual(calls.pop(), ['soundcloud', 'Nhạc Việt']);
+    await assert.rejects(resolveTrack('https://www.youtube.com/watch?v=abcdefghijk'), /YouTube đã được tắt/);
     await assert.rejects(resolveTrack('https://127.0.0.1/test.mp3'));
 });
