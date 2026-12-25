@@ -816,3 +816,10 @@ Checkpoint 05/10/2026, Asia/Saigon. Đọc cùng WORKSPACE.md và AGENTS.md khi 
 - Cập nhật `musicSearch.js`, `musicSources.js`, `musicPlaylist.js`, `musicStore.js`, help/error, `.env.example`, `buildInfo.js`, SFTP whitelist và docs. Không đọc/sửa `.env` thật, không thêm credential.
 - Kiểm tra local 25/12: `npm run check` đạt 152 file; `npm test` 780 đạt, 1 bỏ qua do Windows không tạo symlink, 0 lỗi; `git diff --check` đạt. `npm audit --omit=dev` vẫn báo 8 cảnh báo dependency có sẵn (axios, cross-spawn, semver, tar, unzipper, ws); chưa chạy `npm audit fix` vì có thay đổi breaking.
 - Chưa commit, push GitHub hoặc restart/deploy VibeHost. Cần điền Spotify settings sau rồi kiểm thử một bài Spotify thật được ánh xạ sang SoundCloud trước khi công bố production.
+
+## Tối ưu tìm Spotify và SoundCloud — 25/12/2026
+
+- Spotify resolver gộp các lượt xin Client Credentials đang bay và tạm ngưng API 30 giây sau lỗi quyền/API. Các lượt tìm tiếp theo rơi về SoundCloud nhanh hơn khi tài khoản Spotify bị giới hạn Web API.
+- Tìm theo từ khóa lấy ba kết quả Spotify đầu, dò SoundCloud song song với `scsearch3` và timeout 5 giây thay vì dò tối đa năm kết quả tuần tự. Cache tìm nhạc hiện có vẫn gộp các lượt giống nhau.
+- Kiểm tra local sau thay đổi: `npm run check` đạt 152 file; `npm test` 782 đạt, 1 bỏ qua do Windows không tạo symlink, 0 lỗi.
+- Đã push và deploy commit `5b12006` lên VibeHost Mimi Music `9d9f7a18`, giữ nguyên `.env` Spotify và restart thành công. Tài khoản Spotify hiện chưa có Premium nên Web API bị chặn, SoundCloud fallback vẫn được dùng.

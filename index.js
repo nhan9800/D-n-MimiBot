@@ -3934,7 +3934,10 @@ async function searchSoundcloud(query, hints = {}) {
         const timeoutMs = Number.isFinite(hints.timeoutMs)
             ? Math.max(2500, Math.min(7000, Math.floor(hints.timeoutMs)))
             : 8000;
-        const info = await ytDlpExec(`scsearch5:${String(query || '').slice(0, 140)}`, {
+        const searchLimit = Number.isFinite(hints.searchLimit)
+            ? Math.max(1, Math.min(5, Math.floor(hints.searchLimit)))
+            : 5;
+        const info = await ytDlpExec(`scsearch${searchLimit}:${String(query || '').slice(0, 140)}`, {
             dumpSingleJson: true,
             // Chỉ lấy metadata của năm kết quả; chưa extract format/audio
             // cả năm bài trước khi chọn đúng một bài để phát.
@@ -4113,14 +4116,20 @@ async function resolveSpotifyTrackToSoundcloud(url) {
 
 async function searchSpotifyToSoundcloud(query) {
     if (!spotifyResolver.isConfigured()) return null;
-    const results = await spotifyResolver.search(query, 5);
-    for (const metadata of results) {
-        const track = await searchSoundcloud(spotifyTrackToSoundcloudQuery(metadata), {
-            author: metadata.author || '', duration: metadata.duration || 0
-        });
-        if (track) return attachSpotifyMetadata(track, metadata);
-    }
-    return null;
+    // Spotify đã xếp kết quả theo độ liên quan. Chỉ lấy ba kết quả đầu và
+    // dò SoundCloud song song để tránh chờ tối đa 5 lần yt-dlp tuần tự.
+    const results = (await spotifyResolver.search(query, 3)).slice(0, 3);
+    const candidates = await Promise.all(results.map(async metadata => ({
+        metadata,
+        track: await searchSoundcloud(spotifyTrackToSoundcloudQuery(metadata), {
+            author: metadata.author || '',
+            duration: metadata.duration || 0,
+            searchLimit: 3,
+            timeoutMs: 5000
+        })
+    })));
+    const match = candidates.find(candidate => candidate.track);
+    return match ? attachSpotifyMetadata(match.track, match.metadata) : null;
 }
 
 // Phát 1 URL SoundCloud trực tiếp qua yt-dlp.

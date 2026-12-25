@@ -41,11 +41,21 @@ function createSpotifyResolver({
     clientId = process.env.SPOTIFY_CLIENT_ID,
     clientSecret = process.env.SPOTIFY_CLIENT_SECRET,
     fetchImpl = globalThis.fetch,
-    now = Date.now
+    now = Date.now,
+    failureCooldownMs = 30_000
 } = {}) {
     const id = String(clientId || '').trim();
     const secret = String(clientSecret || '').trim();
     let token = null;
+    let tokenRequest = null;
+    let unavailableUntil = 0;
+
+    function rememberFailure(error) {
+        if (error?.code === 'SPOTIFY_AUTH_FAILED' || error?.code === 'SPOTIFY_API_FAILED') {
+            unavailableUntil = now() + Math.max(1_000, Number(failureCooldownMs) || 30_000);
+        }
+        return error;
+    }
 
     function isConfigured() {
         return Boolean(id && secret && typeof fetchImpl === 'function');
@@ -58,33 +68,42 @@ function createSpotifyResolver({
 
     async function requestToken() {
         if (!isConfigured()) return null;
+        if (unavailableUntil > now()) return null;
         if (token && token.expiresAt > now() + 30_000) return token.value;
+        if (tokenRequest) return tokenRequest;
         const auth = Buffer.from(`${id}:${secret}`, 'utf8').toString('base64');
-        const response = await fetchImpl('https://accounts.spotify.com/api/token', {
-            method: 'POST',
-            headers: {
-                Authorization: `Basic ${auth}`,
-                'Content-Type': 'application/x-www-form-urlencoded'
-            },
-            signal: requestSignal(),
-            body: 'grant_type=client_credentials'
-        });
-        if (!response?.ok) {
-            const error = new Error('Spotify không cấp được mã truy cập.');
-            error.code = 'SPOTIFY_AUTH_FAILED';
-            throw error;
+        tokenRequest = (async () => {
+            const response = await fetchImpl('https://accounts.spotify.com/api/token', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Basic ${auth}`,
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                signal: requestSignal(),
+                body: 'grant_type=client_credentials'
+            });
+            if (!response?.ok) {
+                const error = new Error('Spotify không cấp được mã truy cập.');
+                error.code = 'SPOTIFY_AUTH_FAILED';
+                throw rememberFailure(error);
+            }
+            const data = await response.json();
+            if (!data?.access_token) {
+                const error = new Error('Spotify trả về mã truy cập không hợp lệ.');
+                error.code = 'SPOTIFY_AUTH_FAILED';
+                throw rememberFailure(error);
+            }
+            token = {
+                value: String(data.access_token),
+                expiresAt: now() + Math.max(60, Number(data.expires_in) || 3600) * 1000
+            };
+            return token.value;
+        })();
+        try {
+            return await tokenRequest;
+        } finally {
+            tokenRequest = null;
         }
-        const data = await response.json();
-        if (!data?.access_token) {
-            const error = new Error('Spotify trả về mã truy cập không hợp lệ.');
-            error.code = 'SPOTIFY_AUTH_FAILED';
-            throw error;
-        }
-        token = {
-            value: String(data.access_token),
-            expiresAt: now() + Math.max(60, Number(data.expires_in) || 3600) * 1000
-        };
-        return token.value;
     }
 
     async function api(pathname, params = {}) {
@@ -99,7 +118,7 @@ function createSpotifyResolver({
         if (!response?.ok) {
             const error = new Error(`Spotify trả về HTTP ${response?.status || 0}.`);
             error.code = response?.status === 401 ? 'SPOTIFY_AUTH_FAILED' : 'SPOTIFY_API_FAILED';
-            throw error;
+            throw rememberFailure(error);
         }
         return response.json();
     }
