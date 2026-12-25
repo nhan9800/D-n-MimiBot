@@ -4096,7 +4096,15 @@ async function resolveSpotifyTrackToSoundcloud(url) {
         throw error;
     }
     let metadata = null;
-    if (spotifyResolver.isConfigured()) metadata = await spotifyResolver.getTrack(parsed.url);
+    if (spotifyResolver.isConfigured()) {
+        try {
+            metadata = await spotifyResolver.getTrack(parsed.url);
+        } catch (error) {
+            // Tài khoản chưa Premium hoặc Web API đang bị chặn vẫn có thể dùng
+            // oEmbed công khai để lấy tiêu đề rồi tìm bản phát trên SoundCloud.
+            if (!['SPOTIFY_AUTH_FAILED', 'SPOTIFY_API_FAILED'].includes(error?.code)) throw error;
+        }
+    }
     // Giữ đường tương thích cho giai đoạn người dùng chưa điền Client ID/Secret.
     // oEmbed chỉ lấy tiêu đề, sau đó vẫn phải tìm bản phát trên SoundCloud.
     if (!metadata) {
